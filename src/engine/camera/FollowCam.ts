@@ -1,0 +1,126 @@
+import * as THREE from 'three';
+import type { CameraMode } from '../types';
+import type { LongboardSim } from '../physics/LongboardSim';
+import type { FlowPoseState } from '../animation/FlowStateMachine';
+
+/**
+ * Cinematic Longboard Filming Camera with 3 modes:
+ * - chase: Wide coastal chase camera leaning smoothly with carves + speed FOV
+ * - side:  Signature longboard dancing "follow-filmer" 3/4 side angle showcasing footwork & Pacific ocean backdrop!
+ * - low:   Low deck-level skate video fisheye-style angle
+ */
+export class FollowCam {
+  public readonly camera: THREE.PerspectiveCamera;
+  public mode: CameraMode = 'chase';
+
+  private readonly currentPos = new THREE.Vector3();
+  private readonly currentLook = new THREE.Vector3();
+  private readonly targetPos = new THREE.Vector3();
+  private readonly targetLook = new THREE.Vector3();
+  private initialized = false;
+  private currentFov = 62;
+  private rollAngle = 0;
+
+  constructor(aspect: number) {
+    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.1, 1200);
+  }
+
+  public setAspect(aspect: number): void {
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+  }
+
+  public reset(): void {
+    this.initialized = false;
+  }
+
+  public update(dt: number, sim: LongboardSim, flow: FlowPoseState): void {
+    const pos = sim.worldPos;
+    const fwd = sim.worldForward;
+    const right = sim.worldRight;
+    const up = sim.worldUp;
+
+    let backDist = 4.6;
+    let height = 2.05;
+    let sideOffset = sim.lean * 0.72;
+    let lookAhead = 3.2;
+    let lookHeight = 1.08;
+    let targetFov = 60 + Math.max(0, sim.speed - 9) * 1.1 + (flow.comboMultiplier > 2 ? 3.5 : 0);
+
+    if (this.mode === 'side') {
+      // Iconic Longboard Dancing follow-filmer angle from the cliffside looking across rider -> sparkling Pacific Ocean!
+      backDist = 2.4;
+      height = 1.55;
+      sideOffset = -3.4;
+      lookAhead = 1.0;
+      lookHeight = 0.95;
+      targetFov = 54 + Math.max(0, sim.speed - 10) * 0.6;
+    } else if (this.mode === 'low') {
+      // Low skate-video angle showing off Cross Step / Peter Pan / Tiger Claw footwork!
+      backDist = 2.95;
+      height = 0.92;
+      sideOffset = -1.15 + sim.lean * 0.45;
+      lookAhead = 1.6;
+      lookHeight = 0.85;
+      targetFov = 70 + Math.max(0, sim.speed - 10) * 0.9;
+    }
+
+    // Subtle dramatic zoom-in punch on signature freestyle tricks, Coleman Slide & Ramp Big Air!
+    if (
+      flow.activeTrick === 'tiger_claw' ||
+      flow.activeTrick === 'pirouette' ||
+      flow.activeTrick === 'finger_flip' ||
+      flow.activeTrick === 'bigspin'
+    ) {
+      backDist *= 0.9;
+      targetFov += 4;
+    }
+    if (sim.isSliding) {
+      height *= 0.82;
+      backDist *= 0.92;
+      targetFov += 4.5;
+    }
+    if (sim.isRampAir) {
+      backDist += Math.min(1.6, sim.airHeight * 0.45);
+      targetFov += 6;
+    }
+
+    this.targetPos
+      .copy(pos)
+      .addScaledVector(fwd, -backDist)
+      .addScaledVector(up, height)
+      .addScaledVector(right, sideOffset);
+
+    this.targetLook
+      .copy(pos)
+      .addScaledVector(fwd, lookAhead)
+      .addScaledVector(up, lookHeight)
+      .addScaledVector(right, sim.lean * 0.25);
+
+    if (!this.initialized) {
+      this.currentPos.copy(this.targetPos);
+      this.currentLook.copy(this.targetLook);
+      this.initialized = true;
+    } else {
+      const posAlpha = 1 - Math.exp(-dt * 8.2);
+      const lookAlpha = 1 - Math.exp(-dt * 11.0);
+      this.currentPos.lerp(this.targetPos, posAlpha);
+      this.currentLook.lerp(this.targetLook, lookAlpha);
+    }
+
+    // Smooth dynamic speed/flow FOV
+    this.currentFov += (targetFov - this.currentFov) * Math.min(1, dt * 5.0);
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.camera.position.copy(this.currentPos);
+    this.camera.lookAt(this.currentLook);
+
+    // Subtle surfer camera bank into deep carves
+    const targetRoll = this.mode === 'chase' ? -sim.lean * 0.055 : 0;
+    this.rollAngle += (targetRoll - this.rollAngle) * Math.min(1, dt * 6);
+    this.camera.rotation.z += this.rollAngle;
+  }
+}

@@ -1,0 +1,836 @@
+:root {
+  --ink: #1a1528;
+  --sakura: #ff6ba9;
+  --sakura-soft: #ffd6e8;
+  --sky: #38bdf8;
+  --cream: #fffaf5;
+  --gold: #ffd166;
+}
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #87c7f5;
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC',
+    'Segoe UI', sans-serif;
+  color: var(--ink);
+}
+
+.game-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.canvas-host {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.touch-steer-pad {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  z-index: 1;
+}
+
+.hud-layer,
+.title-overlay {
+  z-index: 5;
+}
+
+/* Cel-shaded anime comic card styling matching the 3D ink outlines */
+.ink-card {
+  background: rgba(255, 250, 247, 0.9);
+  backdrop-filter: blur(8px);
+  border: 2.5px solid var(--ink);
+  border-radius: 14px;
+  box-shadow: 4px 4px 0 var(--ink);
+}
+
+.ink-btn {
+  cursor: pointer;
+  background: var(--cream);
+  color: var(--ink);
+  border: 2.5px solid var(--ink);
+  border-radius: 12px;
+  box-shadow: 3px 3px 0 var(--ink);
+  font-weight: 800;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.12s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.ink-btn:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 var(--ink);
+  background: #ffffff;
+}
+
+.ink-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--ink);
+}
+
+.ink-btn.primary {
+  background: linear-gradient(135deg, #ff7eb6 0%, #ff5c99 100%);
+  color: #ffffff;
+  text-shadow: 1px 1px 0 rgba(26, 21, 40, 0.45);
+}
+
+.ink-btn.primary:hover {
+  background: linear-gradient(135deg, #ff90c0 0%, #ff6da5 100%);
+}
+
+/* Title Overlay */
+.title-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 32px 36px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 240, 246, 0.52) 0%,
+    rgba(255, 240, 246, 0.08) 46%,
+    transparent 100%
+  );
+}
+
+.title-hero {
+  max-width: 390px;
+  margin-top: auto;
+  margin-bottom: auto;
+  pointer-events: auto;
+}
+
+.title-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--ink);
+  color: var(--sakura-soft);
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  margin-bottom: 14px;
+}
+
+.title-main {
+  margin: 0;
+  font-size: clamp(44px, 6vw, 72px);
+  line-height: 0.96;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  color: #ffffff;
+  -webkit-text-stroke: 3px var(--ink);
+  text-shadow: 6px 6px 0 var(--ink);
+}
+
+.title-sub {
+  margin: 12px 0 22px;
+  font-size: 16px;
+  line-height: 1.55;
+  font-weight: 700;
+  color: var(--ink);
+  background: rgba(255, 250, 247, 0.82);
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 2px solid var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+
+.title-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.start-cta {
+  padding: 15px 30px;
+  font-size: 18px;
+  border-radius: 16px;
+  box-shadow: 5px 5px 0 var(--ink);
+}
+
+.title-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.hint-chip {
+  background: rgba(26, 21, 40, 0.82);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 8px;
+}
+
+/* Gameplay HUD */
+.hud-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 18px 22px;
+}
+
+.hud-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.score-panel {
+  padding: 12px 16px;
+  min-width: 215px;
+}
+
+.score-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.score-label {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: #5b5470;
+}
+
+.score-value {
+  font-size: 28px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.best-line {
+  margin-top: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #6b6384;
+  display: flex;
+  justify-content: space-between;
+}
+
+.top-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: auto;
+  justify-content: flex-end;
+}
+
+.top-controls .ink-btn {
+  padding: 8px 13px;
+  font-size: 13px;
+}
+
+/* Top-Center Trick Callout & Flow Combo — sits cleanly in open sky, NEVER covers skater! */
+.hud-center {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.callout-banner {
+  padding: 7px 18px;
+  border-radius: 14px;
+  border: 2.5px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--ink);
+  background: rgba(255, 255, 255, 0.94);
+  text-align: center;
+  animation: calloutPop 0.26s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+
+@keyframes calloutPop {
+  0% {
+    transform: scale(0.76) rotate(-2.5deg);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+.callout-title {
+  font-size: 19px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  line-height: 1.08;
+}
+
+.callout-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.rating-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 900;
+  border: 1.5px solid var(--ink);
+}
+
+.rating-pill.PERFECT {
+  background: var(--gold);
+  color: var(--ink);
+}
+
+.rating-pill.SMOOTH {
+  background: #7ef2cf;
+  color: var(--ink);
+}
+
+.combo-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 14px;
+  min-width: 205px;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.combo-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.combo-pts {
+  font-size: 20px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.combo-mult {
+  background: var(--sakura);
+  color: #fff;
+  border: 2px solid var(--ink);
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.combo-bar-track {
+  width: 100%;
+  height: 7px;
+  background: rgba(26, 21, 40, 0.14);
+  border-radius: 999px;
+  margin-top: 6px;
+  overflow: hidden;
+  border: 1.5px solid var(--ink);
+}
+
+.combo-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #ff6ba9, #ffd166);
+  transform-origin: left center;
+}
+
+.combo-chain-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.chain-tag {
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(26, 21, 40, 0.82);
+  color: #fff;
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+/* Bottom HUD: Telemetry + Beat Sync Bar + Trick Dock */
+.hud-bottom {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.telemetry-card {
+  padding: 12px 16px;
+  min-width: 175px;
+}
+
+.speed-display {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.speed-num {
+  font-size: 36px;
+  font-weight: 900;
+  line-height: 0.95;
+  font-variant-numeric: tabular-nums;
+}
+
+.speed-unit {
+  font-size: 13px;
+  font-weight: 800;
+  color: #5b5470;
+}
+
+.stance-row {
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stance-badge {
+  font-size: 11px;
+  font-weight: 900;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+  background: #e0f2fe;
+}
+
+.stance-badge.switch {
+  background: #ffd166;
+}
+
+.stance-badge.slide {
+  background: #ff8c42;
+  color: #fff;
+}
+
+.challenge-timer-pill {
+  padding: 8px 18px;
+  font-size: 20px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  background: #ffe066;
+}
+
+.callout-banner.special-banner {
+  background: linear-gradient(135deg, #fffdf0 0%, #ffe6f2 100%);
+  border-color: #1a1528;
+  box-shadow: 5px 5px 0 #ff5c99;
+}
+
+.beat-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.dock-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.tab-pill {
+  padding: 5px 11px;
+  font-size: 12px;
+  border-radius: 999px;
+}
+
+.tab-pill.active {
+  background: var(--ink);
+  color: #fff;
+}
+
+.tab-pill.line-btn {
+  background: linear-gradient(135deg, #ffe066 0%, #ff9ec7 100%);
+}
+
+.trick-btn.accent-slide {
+  background: #fff2e6;
+}
+
+.trick-btn.accent-manual {
+  background: #fffbe6;
+}
+
+.challenge-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(26, 21, 40, 0.45);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 30;
+  pointer-events: auto;
+}
+
+.challenge-modal {
+  width: min(440px, 90vw);
+  padding: 26px 24px;
+  text-align: center;
+  position: relative;
+}
+
+.rank-stamp {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #ffe066, #ff6ba9);
+  border: 3.5px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--ink);
+  font-size: 36px;
+  font-weight: 900;
+  color: #fff;
+  -webkit-text-stroke: 2px var(--ink);
+}
+
+.challenge-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.challenge-stats-grid > div {
+  background: rgba(26, 21, 40, 0.06);
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.challenge-stats-grid span {
+  font-size: 11px;
+  font-weight: 800;
+  color: #5b5470;
+}
+
+.challenge-stats-grid b {
+  font-size: 18px;
+  font-weight: 900;
+}
+
+.lean-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  margin-top: 8px;
+  border-radius: 999px;
+  background: rgba(26, 21, 40, 0.14);
+  border: 1.5px solid var(--ink);
+}
+
+.lean-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--sakura);
+  border: 2px solid var(--ink);
+  transform: translate(-50%, -50%);
+}
+
+/* Center Bottom: Beat Bar + Trick Buttons */
+.dock-column {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  max-width: 720px;
+}
+
+.beat-bar {
+  position: relative;
+  width: min(320px, 76vw);
+  height: 22px;
+  border-radius: 999px;
+  background: rgba(26, 21, 40, 0.78);
+  border: 2px solid var(--ink);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.beat-center-zone {
+  width: 34px;
+  height: 100%;
+  background: rgba(255, 209, 102, 0.32);
+  border-left: 2px solid rgba(255, 209, 102, 0.85);
+  border-right: 2px solid rgba(255, 209, 102, 0.85);
+  transition: transform 0.05s linear;
+}
+
+.beat-pulse-L,
+.beat-pulse-R {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 14px;
+  border-radius: 999px;
+  background: #ff85b8;
+  box-shadow: 0 0 10px #ff85b8;
+  transform: translate(-50%, -50%);
+}
+
+.beat-bpm-label {
+  position: absolute;
+  font-size: 10px;
+  font-weight: 900;
+  color: rgba(255, 255, 255, 0.85);
+  letter-spacing: 0.1em;
+}
+
+.trick-dock {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+  pointer-events: auto;
+}
+
+.trick-btn {
+  padding: 7px 11px;
+  font-size: 12px;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 78px;
+}
+
+.trick-btn-key {
+  font-size: 10px;
+  font-weight: 900;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: #fff;
+}
+
+.trick-btn-zh {
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.controls-mini-card {
+  padding: 10px 14px;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.6;
+  min-width: 158px;
+}
+
+/* Wardrobe Drawer */
+.drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(26, 21, 40, 0.25);
+  pointer-events: auto;
+  display: flex;
+  justify-content: flex-end;
+  padding: 18px;
+  z-index: 20;
+}
+
+.drawer-panel {
+  width: min(360px, 92vw);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  overflow-y: auto;
+}
+
+.drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.drawer-header h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 900;
+}
+
+.swatch-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.swatch-btn {
+  padding: 10px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+}
+
+.swatch-btn.active {
+  background: #fff0f7;
+  border-color: var(--sakura);
+  box-shadow: 4px 4px 0 var(--sakura);
+}
+
+.swatch-dots {
+  display: flex;
+  gap: 5px;
+}
+
+.swatch-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+}
+
+@media (max-width: 860px) {
+  .controls-mini-card {
+    display: none;
+  }
+  .hud-layer {
+    padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+  }
+  .telemetry-card {
+    min-width: 108px;
+    padding: 8px 10px;
+  }
+  .speed-num {
+    font-size: 24px;
+  }
+  .trick-btn {
+    min-width: 62px;
+    padding: 6px 7px;
+  }
+}
+
+@media (max-width: 560px) {
+  .title-overlay {
+    padding: 20px 18px;
+    background: linear-gradient(
+      180deg,
+      rgba(255, 240, 246, 0.25) 0%,
+      rgba(255, 240, 246, 0.62) 60%,
+      rgba(255, 240, 246, 0.85) 100%
+    );
+  }
+  .title-hero {
+    margin-top: auto;
+    margin-bottom: 18px;
+    max-width: 100%;
+  }
+  .title-main {
+    font-size: 46px;
+    -webkit-text-stroke: 2.5px var(--ink);
+  }
+  .title-sub {
+    font-size: 13px;
+    padding: 10px 12px;
+    margin: 10px 0 14px;
+  }
+  .start-cta {
+    padding: 12px 20px;
+    font-size: 15px;
+  }
+  .score-panel {
+    min-width: 138px;
+    padding: 8px 11px;
+  }
+  .score-value {
+    font-size: 21px;
+  }
+  .top-controls .ink-btn {
+    padding: 6px 9px;
+    font-size: 11px;
+  }
+  .hud-center {
+    top: 112px;
+  }
+  .hud-bottom {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .telemetry-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 12px;
+  }
+  .lean-track {
+    width: 84px;
+    margin-top: 0;
+  }
+  .stance-row {
+    margin-top: 0;
+  }
+  .trick-dock {
+    gap: 5px;
+  }
+  .trick-btn {
+    min-width: 0;
+    flex: 1 1 22%;
+    padding: 6px 4px;
+  }
+  .trick-btn-key {
+    display: none;
+  }
+  .trick-btn-zh {
+    font-size: 11px;
+  }
+}
