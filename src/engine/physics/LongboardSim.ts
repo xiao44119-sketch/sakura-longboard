@@ -1,34 +1,63 @@
 import * as THREE from 'three';
-import type { InputState } from '../types';
-import { SAFE_LATERAL_LIMIT, sampleTrack, type TrackSample } from './TrackSpline';
-import { getPetalLineForSegment, sampleRampAt, type PetalOrb } from './TrackFeatures';
+import type { BiomeId, GrindStyle, InputState, PowerupKind } from '../types';
+import {
+  createBiomeSample,
+  getBiomeStartS,
+  sampleBiome,
+  type BiomeSample,
+} from '../world/BiomeSystem';
+import { SAFE_LATERAL_LIMIT, sampleTrack, trackToWorld, type TrackSample } from './TrackSpline';
+import {
+  evaluateRailPoint,
+  findRailSnapCandidate,
+  getPetalLineForSegment,
+  sampleBankedWallAt,
+  sampleRampAt,
+  sampleTrackInteractionsAt,
+  type GrindRail,
+  type PetalOrb,
+} from './TrackFeatures';
 
 export interface SimCallbacks {
   onPumpBoost?: (strength: number) => void;
   onPushKick?: () => void;
   onGuardrailTouch?: () => void;
-  onRampLaunch?: (launchVelY: number) => void;
+  onRampLaunch?: (launchVelY: number, isMega: boolean) => void;
   onRampLand?: (impactSpeed: number) => void;
   onSlideStart?: () => void;
   onBail?: (reason: string) => void;
   onBailRecover?: () => void;
   onStopChange?: (stopped: boolean) => void;
   onPetalCollect?: (orb: PetalOrb, lineCompleted: boolean) => void;
+  // V3.0 Grand Odyssey callbacks
+  onBiomeChange?: (biomeId: BiomeId) => void;
+  onGrindStart?: (style: GrindStyle) => void;
+  onGrindStyleToggle?: (style: GrindStyle) => void;
+  onGrindEnd?: (duration: number, popped: boolean) => void;
+  onWallCarveStart?: () => void;
+  onTurboPad?: () => void;
+  onBoulderSmash?: (worldPos: THREE.Vector3, shieldUsed: boolean) => void;
+  onPowerupCollect?: (kind: PowerupKind) => void;
+  onNitroStart?: () => void;
+  onBulletTimeStart?: () => void;
 }
 
 /**
- * Pure TypeScript V2 Kinematic Longboard Physics Engine:
- * - Downhill Carving & S-curve Pumping acceleration
- * - 48" Bamboo Deck Flex spring-damper
- * - Coleman Glove-Down Drift Slide (Shift + A/D -> 62deg sideways slide + sparks + smooth speed check!)
- * - 3D Coastal Ramp Launch & Parabolic Big Air
- * - S-Curve Sakura Petal Ribbon Collection
+ * Pure TypeScript V3.0 Grand Coastal Odyssey Longboard Physics Engine:
+ * - 4 Seamless Biomes with live grip, gravity plunge slope, and drag interpolation
+ * - 50-50 & Boardslide Grind Rails (Shopify-style magnetic spline lock-on + end pop-off)
+ * - 40deg Left Banked Wallrides, Mega Kickers, Turbo Boost Pads, Sand/Ice/Boulder Hazards
+ * - Flow Nitro Boost (ground E), Air Bullet-Time (air E), Sakura Shield, & Petal Magnet
  */
 export class LongboardSim {
   public s = 0;
   public lateral = 0.6;
-  public speed = 11.8; // m/s
+  public speed = 12.2; // m/s
   public headingOffset = 0;
+
+  // Live Biome Physics & Palette Sample
+  public readonly biome: BiomeSample = createBiomeSample();
+  private lastBiomeId: BiomeId = 'sakura';
 
   // Carving & Deck Flex
   public lean = 0;
@@ -40,18 +69,47 @@ export class LongboardSim {
 
   // Coleman Glove-Down Drift Slide state
   public isSliding = false;
-  public slideBlend = 0; // 0..1 smooth entry/exit
-  public slideAngle = 0; // visual board yaw kickout up to ~62deg (1.08 rad)
-  public slideDir = 1; // +1 right slide, -1 left slide
+  public slideBlend = 0;
+  public slideAngle = 0;
+  public slideDir = 1;
   public slideTime = 0;
 
   // 3D Coastal Ramp & Big Air state
-  public airHeight = 0; // vertical offset above road surface
+  public airHeight = 0;
   public airVelY = 0;
   public isRampAir = false;
-  public rampPitch = 0; // board pitch angle while climbing kicker ramp
+  public rampPitch = 0;
   private onRampId = -1;
+  private onRampIsMega = false;
   private lastRampSlope = 0;
+
+  // V3.0 50-50 / Boardslide Rail Grinding state
+  public isGrinding = false;
+  public grindStyle: GrindStyle = '50_50';
+  public grindTime = 0;
+  public grindBalance = 0;
+  private activeRail: GrindRail | null = null;
+  private ignoreRailId = -1;
+  private ignoreRailTimer = 0;
+
+  // V3.0 Left Banked Wallride state
+  public isWallCarving = false;
+  public wallRoll = 0;
+  private wasWallCarving = false;
+
+  // V3.0 Terrain Surfaces
+  public onSand = false;
+  public onIce = false;
+  private lastTurboPadId = -1;
+
+  // V3.0 Skills & Power-ups
+  public nitroEnergy = 60; // 0..100 (starts charged so player can blast Nitro early!)
+  public nitroActive = false;
+  public nitroTimer = 0;
+  public bulletTimeActive = false;
+  public bulletTimeTimer = 0;
+  public hasShield = false;
+  public magnetTimer = 0;
 
   // Pumping rhythm state
   public pumpCharge = 0;
@@ -66,7 +124,7 @@ export class LongboardSim {
   public isStopped = false;
   public carveIntensity = 0;
 
-  // Wipeout / Bail physics state (board separates & tumbles on asphalt while skater rolls!)
+  // Wipeout / Bail physics state
   public isBailing = false;
   public bailElapsed = 0;
   public readonly bailDuration = 1.65;
@@ -75,8 +133,10 @@ export class LongboardSim {
   public readonly bailBoardVel = new THREE.Vector3();
   public readonly bailBoardRot = new THREE.Vector3();
 
-  // Collected sakura petal orbs (by orb.id)
+  // Persistent world collection / destruction sets
   public readonly collectedOrbIds = new Set<number>();
+  public readonly smashedBoulderIds = new Set<number>();
+  public readonly collectedPowerupIds = new Set<number>();
   private readonly lineCounts = new Map<number, number>();
   public petalsCollectedTotal = 0;
 
@@ -90,17 +150,20 @@ export class LongboardSim {
   private readonly trackSample: TrackSample = sampleTrack(0);
   private readonly rotMat = new THREE.Matrix4();
   private readonly tmpVec = new THREE.Vector3();
+  private readonly boulderPos = new THREE.Vector3();
   private readonly callbacks: SimCallbacks;
 
   constructor(callbacks: SimCallbacks = {}) {
     this.callbacks = callbacks;
+    sampleBiome(0, this.biome);
+    this.lastBiomeId = this.biome.primaryId;
     this.syncWorldPose();
   }
 
   public reset(): void {
     this.s = 0;
     this.lateral = 0.6;
-    this.speed = 11.8;
+    this.speed = 12.2;
     this.headingOffset = 0;
     this.lean = 0;
     this.leanVel = 0;
@@ -127,20 +190,143 @@ export class LongboardSim {
     this.isRampAir = false;
     this.rampPitch = 0;
     this.onRampId = -1;
+    this.onRampIsMega = false;
     this.lastRampSlope = 0;
+    this.isGrinding = false;
+    this.grindStyle = '50_50';
+    this.grindTime = 0;
+    this.grindBalance = 0;
+    this.activeRail = null;
+    this.ignoreRailId = -1;
+    this.ignoreRailTimer = 0;
+    this.isWallCarving = false;
+    this.wasWallCarving = false;
+    this.wallRoll = 0;
+    this.onSand = false;
+    this.onIce = false;
+    this.lastTurboPadId = -1;
+    this.nitroEnergy = 60;
+    this.nitroActive = false;
+    this.nitroTimer = 0;
+    this.bulletTimeActive = false;
+    this.bulletTimeTimer = 0;
+    this.hasShield = false;
+    this.magnetTimer = 0;
     this.collectedOrbIds.clear();
+    this.smashedBoulderIds.clear();
+    this.collectedPowerupIds.clear();
     this.lineCounts.clear();
     this.petalsCollectedTotal = 0;
+    sampleBiome(0, this.biome);
+    this.lastBiomeId = this.biome.primaryId;
     this.syncWorldPose();
+  }
+
+  /**
+   * Teleports skater cleanly to the start of any of the 4 coastal biomes!
+   */
+  public warpToBiome(biomeId: BiomeId): void {
+    this.s = getBiomeStartS(biomeId);
+    this.lateral = 0.4;
+    this.speed = 13.8;
+    this.headingOffset = 0;
+    this.lean = 0;
+    this.leanVel = 0;
+    this.isBailing = false;
+    this.isStopped = false;
+    this.isSliding = false;
+    this.slideBlend = 0;
+    this.isRampAir = false;
+    this.airHeight = 0;
+    this.airVelY = 0;
+    this.rampPitch = 0;
+    this.onRampId = -1;
+    this.isGrinding = false;
+    this.activeRail = null;
+    this.isWallCarving = false;
+    this.wasWallCarving = false;
+    this.wallRoll = 0;
+    this.bulletTimeActive = false;
+    this.bulletTimeTimer = 0;
+    this.nitroEnergy = Math.max(this.nitroEnergy, 70);
+    sampleBiome(this.s, this.biome);
+    this.lastBiomeId = this.biome.primaryId;
+    this.syncWorldPose();
+    this.callbacks.onBiomeChange?.(this.biome.primaryId);
+  }
+
+  public addNitro(amount: number): void {
+    if (this.nitroActive) return;
+    this.nitroEnergy = THREE.MathUtils.clamp(this.nitroEnergy + amount, 0, 100);
+  }
+
+  public activateSkill(): 'nitro' | 'bullet_time' | 'empty' {
+    if (this.isBailing || this.isStopped) return 'empty';
+
+    // Mid-air -> Cinematic Air Bullet-Time Slow-Mo!
+    if (this.isRampAir && !this.isGrinding) {
+      if (this.bulletTimeActive) {
+        this.bulletTimeActive = false;
+        this.bulletTimeTimer = 0;
+        return 'empty';
+      }
+      if (this.nitroEnergy < 20) return 'empty';
+      this.nitroEnergy = Math.max(0, this.nitroEnergy - 24);
+      this.bulletTimeActive = true;
+      this.bulletTimeTimer = 2.2;
+      this.callbacks.onBulletTimeStart?.();
+      return 'bullet_time';
+    }
+
+    // Ground / Rail / Wallride -> Blazing Nitro Boost!
+    if (this.nitroActive) return 'empty';
+    if (this.nitroEnergy < 28) return 'empty';
+    this.nitroActive = true;
+    this.nitroTimer = 1.45 + (this.nitroEnergy / 100) * 1.15; // up to 2.6s full surge!
+    this.speed = Math.max(this.speed + 5.5, 23.5);
+    this.deckFlexVel += 3.5;
+    this.callbacks.onNitroStart?.();
+    return 'nitro';
+  }
+
+  /**
+   * Real-time (unscaled) countdown for Air Bullet-Time so slow-mo lasts exact real seconds.
+   */
+  public tickRealTimers(realDt: number): void {
+    if (this.bulletTimeActive) {
+      this.bulletTimeTimer -= realDt;
+      if (this.bulletTimeTimer <= 0 || !this.isRampAir) {
+        this.bulletTimeActive = false;
+        this.bulletTimeTimer = 0;
+      }
+    }
+  }
+
+  public toggleGrindStyle(): void {
+    if (!this.isGrinding) return;
+    this.grindStyle = this.grindStyle === '50_50' ? 'boardslide' : '50_50';
+    this.callbacks.onGrindStyleToggle?.(this.grindStyle);
+  }
+
+  public popOffRail(extraVelY = 6.6): boolean {
+    if (!this.isGrinding || !this.activeRail) return false;
+    const dur = this.grindTime;
+    this.ignoreRailId = this.activeRail.id;
+    this.ignoreRailTimer = 0.48;
+    this.isGrinding = false;
+    this.activeRail = null;
+    this.grindTime = 0;
+    this.isRampAir = true;
+    this.airVelY = extraVelY;
+    this.speed = Math.min(28.5, this.speed + 1.4);
+    this.callbacks.onGrindEnd?.(dur, true);
+    return true;
   }
 
   public triggerFlexImpulse(amount: number): void {
     this.deckFlexVel += amount;
   }
 
-  /**
-   * Triggers a stylized Wipeout / Bail: rider tumbles on asphalt while 48" board launches & clatters ahead!
-   */
   public triggerBail(reason = '重心失衡扑街', dir = 1): void {
     if (this.isBailing) return;
     this.isBailing = true;
@@ -149,13 +335,24 @@ export class LongboardSim {
     this.isSliding = false;
     this.slideBlend = 0;
     this.isRampAir = false;
+    this.isGrinding = false;
+    this.activeRail = null;
+    this.isWallCarving = false;
+    this.wallRoll = 0;
+    this.nitroActive = false;
+    this.nitroTimer = 0;
+    this.bulletTimeActive = false;
+    this.bulletTimeTimer = 0;
     this.airHeight = Math.max(0, this.airHeight);
     this.airVelY = 0;
     this.isStopped = false;
 
-    // Launch decoupled board spinning forward-outward from rider
     this.bailBoardOffset.set(0, 0.14, 0);
-    this.bailBoardVel.set(this.bailDir * (1.8 + Math.random() * 1.4), 3.4, -4.2 - Math.random() * 2.2);
+    this.bailBoardVel.set(
+      this.bailDir * (1.8 + Math.random() * 1.4),
+      3.4,
+      -4.2 - Math.random() * 2.2
+    );
     this.bailBoardRot.set(0, 0, 0);
 
     this.callbacks.onBail?.(reason);
@@ -171,15 +368,19 @@ export class LongboardSim {
     this.headingOffset = 0;
     this.lean = 0;
     this.leanVel = 0;
-    this.speed = Math.max(this.speed, 9.8);
-    this.lateral = THREE.MathUtils.clamp(this.lateral, -SAFE_LATERAL_LIMIT + 0.8, SAFE_LATERAL_LIMIT - 0.8);
+    this.speed = Math.max(this.speed, 10.2);
+    this.lateral = THREE.MathUtils.clamp(
+      this.lateral,
+      -SAFE_LATERAL_LIMIT + 0.8,
+      SAFE_LATERAL_LIMIT - 0.8
+    );
     this.callbacks.onBailRecover?.();
   }
 
   public resumeFromStop(): void {
     if (!this.isStopped) return;
     this.isStopped = false;
-    this.speed = Math.max(this.speed, 9.2);
+    this.speed = Math.max(this.speed, 9.6);
     this.callbacks.onStopChange?.(false);
   }
 
@@ -191,16 +392,39 @@ export class LongboardSim {
     isTrickActive = false
   ): void {
     sampleTrack(this.s, this.trackSample);
+    sampleBiome(this.s, this.biome);
 
-    // 0A. Wipeout / Bail tumble physics (rider slides & rolls down asphalt, board bounces free!)
+    if (this.biome.primaryId !== this.lastBiomeId) {
+      this.lastBiomeId = this.biome.primaryId;
+      this.callbacks.onBiomeChange?.(this.biome.primaryId);
+    }
+
+    if (this.ignoreRailTimer > 0) {
+      this.ignoreRailTimer = Math.max(0, this.ignoreRailTimer - dt);
+      if (this.ignoreRailTimer === 0) this.ignoreRailId = -1;
+    }
+
+    if (this.magnetTimer > 0) {
+      this.magnetTimer = Math.max(0, this.magnetTimer - dt);
+    }
+
+    // Drain Nitro smoothly while active
+    if (this.nitroActive) {
+      this.nitroTimer -= dt;
+      this.nitroEnergy = Math.max(0, this.nitroEnergy - dt * 39);
+      if (this.nitroTimer <= 0 || this.nitroEnergy <= 0) {
+        this.nitroActive = false;
+        this.nitroTimer = 0;
+      }
+    }
+
+    // 0A. Wipeout / Bail tumble physics
     if (this.isBailing) {
       this.bailElapsed += dt;
-      // Drop rider smoothly to ground if bailing from low air
       if (this.airHeight > 0) {
         this.airVelY -= 18.0 * dt;
         this.airHeight = Math.max(0, this.airHeight + this.airVelY * dt);
       }
-      // Asphalt tumbling friction
       this.speed = Math.max(0, this.speed - 9.2 * dt);
       const forwardStep = Math.cos(this.headingOffset) * this.speed * dt;
       const arcRate = Math.hypot(
@@ -210,16 +434,11 @@ export class LongboardSim {
       );
       this.s += forwardStep / Math.max(0.5, arcRate);
 
-      // Decoupled tumbling longboard bounce physics in rider-local space
       this.bailBoardVel.y -= 15.5 * dt;
       this.bailBoardOffset.addScaledVector(this.bailBoardVel, dt);
       if (this.bailBoardOffset.y < 0.04) {
         this.bailBoardOffset.y = 0.04;
-        if (this.bailBoardVel.y < -0.5) {
-          this.bailBoardVel.y = -this.bailBoardVel.y * 0.42;
-        } else {
-          this.bailBoardVel.y = 0;
-        }
+        this.bailBoardVel.y = this.bailBoardVel.y < -0.5 ? -this.bailBoardVel.y * 0.42 : 0;
         this.bailBoardVel.x *= 1 - dt * 3.2;
         this.bailBoardVel.z *= 1 - dt * 3.2;
       }
@@ -238,7 +457,7 @@ export class LongboardSim {
       return;
     }
 
-    // 0B. Full-stop idle state (braked cleanly to 0 km/h -> resumes smoothly on W/Push/Steer!)
+    // 0B. Full-stop idle state
     if (this.isStopped) {
       if (input.push || Math.abs(input.steer) > 0.3) {
         this.resumeFromStop();
@@ -251,16 +470,123 @@ export class LongboardSim {
       }
     }
 
-    // 1. Coleman Slide (Shift + Steering while grounded & moving fast enough)
-    const wantSlide = input.slide && !this.isRampAir && !isTrickActive && this.speed > 7.5;
+    // === 0C. 50-50 / BOARDSLIDE GRIND RAIL STATE ===
+    if (this.isGrinding && this.activeRail) {
+      this.grindTime += dt;
+      this.isSliding = false;
+      this.slideBlend = Math.max(0, this.slideBlend - dt * 8);
+      this.isWallCarving = false;
+      this.wallRoll += (0 - this.wallRoll) * Math.min(1, dt * 10);
+      this.onSand = false;
+      this.onIce = false;
+
+      // Subtle sway balance for expressive arms on rail
+      this.grindBalance =
+        Math.sin(this.grindTime * 5.2) * 0.35 + input.steer * 0.55;
+      this.lean += (input.steer * 0.45 - this.lean) * Math.min(1, dt * 10);
+
+      // Rail speed stays lively & exciting (+ Nitro turbo works on rails too!)
+      const targetRailSpeed = this.nitroActive ? 27.5 : Math.max(14.5, this.speed);
+      this.speed += (targetRailSpeed - this.speed) * Math.min(1, dt * 2.5);
+      this.speed = THREE.MathUtils.clamp(this.speed, 13.5, 28.5);
+      this.addNitro(dt * 14); // Grinding supercharges Nitro energy!
+
+      const arcRate = Math.hypot(
+        this.trackSample.tangent.x,
+        this.trackSample.tangent.y,
+        this.trackSample.tangent.z
+      );
+      this.s += (this.speed * dt) / Math.max(0.5, arcRate);
+
+      if (this.s >= this.activeRail.sStart + this.activeRail.length) {
+        // Reached end of rail -> clean celebratory launch off lip!
+        this.popOffRail(Math.max(5.4, this.speed * 0.31));
+      } else {
+        const pt = evaluateRailPoint(this.activeRail, this.s);
+        this.lateral = pt.lateral;
+        this.airHeight = pt.height;
+        const railHeading = Math.atan2(
+          this.activeRail.lateralEnd - this.activeRail.lateralStart,
+          this.activeRail.length
+        );
+        this.headingOffset += (railHeading - this.headingOffset) * Math.min(1, dt * 16);
+        this.rampPitch += (Math.atan(pt.slopeDyDs) - this.rampPitch) * Math.min(1, dt * 16);
+
+        // Allow collecting powerups & petals while grinding!
+        this.checkCollections();
+      }
+
+      this.carveIntensity = 0.85;
+      this.deckFlex = THREE.MathUtils.lerp(this.deckFlex, 0.25, Math.min(1, dt * 10));
+      this.syncWorldPose();
+      return;
+    }
+
+    // 1. Sample Terrain Interactions (Sand, Ice, Turbo Pads, Boulders, Powerups)
+    const interact = sampleTrackInteractionsAt(
+      this.s,
+      this.lateral,
+      this.airHeight,
+      this.smashedBoulderIds,
+      this.collectedPowerupIds
+    );
+    this.onSand = interact.onSand;
+    this.onIce = interact.onIce;
+
+    // Powerup orb pickup
+    if (interact.pickupPowerup) {
+      const pu = interact.pickupPowerup;
+      this.collectedPowerupIds.add(pu.id);
+      if (pu.kind === 'shield') this.hasShield = true;
+      else if (pu.kind === 'magnet') this.magnetTimer = 8.5;
+      else if (pu.kind === 'nitro_can') this.nitroEnergy = 100;
+      this.callbacks.onPowerupCollect?.(pu.kind);
+    }
+
+    // Turbo boost pad surge
+    if (interact.turboPad && interact.turboPad.id !== this.lastTurboPadId) {
+      this.lastTurboPadId = interact.turboPad.id;
+      this.speed = Math.min(28.5, this.speed + 5.8);
+      this.addNitro(24);
+      this.deckFlexVel += 3.2;
+      this.callbacks.onTurboPad?.();
+    }
+
+    // Boulder collision check (Nitro or Shield -> SMASH! Normal -> WIPEOUT!)
+    if (interact.hitBoulder) {
+      const bz = interact.hitBoulder;
+      trackToWorld(bz.s, bz.lateral, 0.55, this.boulderPos);
+      if (this.nitroActive) {
+        this.smashedBoulderIds.add(bz.id);
+        this.callbacks.onBoulderSmash?.(this.boulderPos.clone(), false);
+      } else if (this.hasShield) {
+        this.hasShield = false;
+        this.smashedBoulderIds.add(bz.id);
+        this.callbacks.onBoulderSmash?.(this.boulderPos.clone(), true);
+      } else {
+        const dir = this.lateral >= bz.lateral ? 1 : -1;
+        this.triggerBail('猛撞峡谷乱石扑街', dir);
+        return;
+      }
+    }
+
+    // Effective lateral grip (snow biome & ice sheets -> slippery glossy alpine drift!)
+    const effectiveGrip = this.onIce
+      ? Math.min(this.biome.grip, 0.42)
+      : this.biome.grip;
+
+    // 2. Coleman Slide (Shift + Steering while grounded)
+    const wantSlide = input.slide && !this.isRampAir && !isTrickActive && this.speed > 7.2;
     if (wantSlide) {
       if (!this.isSliding) {
         this.isSliding = true;
-        this.slideDir = Math.abs(input.steer) > 0.12 ? Math.sign(input.steer) : Math.sign(this.lean || 1);
+        this.slideDir =
+          Math.abs(input.steer) > 0.12 ? Math.sign(input.steer) : Math.sign(this.lean || 1);
         this.slideTime = 0;
         this.callbacks.onSlideStart?.();
       }
       this.slideTime += dt;
+      this.addNitro(dt * 11);
       if (Math.abs(input.steer) > 0.25) {
         this.slideDir = Math.sign(input.steer);
       }
@@ -269,19 +595,19 @@ export class LongboardSim {
       this.isSliding = false;
       this.slideBlend = Math.max(0, this.slideBlend - dt * 5.8);
     }
-    const targetSlideAngle = this.slideBlend * this.slideDir * 1.06; // ~61deg stylish urethane slide!
+    const targetSlideAngle = this.slideBlend * this.slideDir * (this.onIce ? 1.18 : 1.06);
     this.slideAngle += (targetSlideAngle - this.slideAngle) * Math.min(1, dt * 12);
 
-    // 2. Carve lean spring-damper
+    // 3. Carve lean spring-damper
     const steerEffective = this.isSliding ? this.slideDir * 0.95 : input.steer;
     const targetLean = THREE.MathUtils.clamp(steerEffective + trickLeanBias * 0.42, -1, 1);
-    const leanStiffness = this.isRampAir ? 14.0 : 28.0;
-    const leanDamping = this.isRampAir ? 6.0 : 9.2;
+    const leanStiffness = this.isRampAir ? 14.0 : 28.0 * (0.65 + effectiveGrip * 0.35);
+    const leanDamping = this.isRampAir ? 6.0 : 9.2 * (0.65 + effectiveGrip * 0.35);
     const leanAcc = (targetLean - this.lean) * leanStiffness - this.leanVel * leanDamping;
     this.leanVel += leanAcc * dt;
     this.lean = THREE.MathUtils.clamp(this.lean + this.leanVel * dt, -1.15, 1.15);
 
-    // 3. Authentic Longboard Pumping (alternating smooth S-carves generate forward thrust!)
+    // 4. Authentic Longboard Pumping
     this.pumpCooldown = Math.max(0, this.pumpCooldown - dt);
     const absSteer = Math.abs(input.steer);
     if (absSteer > 0.35 && !input.brake && !this.isSliding && !this.isRampAir) {
@@ -293,8 +619,9 @@ export class LongboardSim {
         this.pumpCooldown <= 0
       ) {
         const boost = Math.min(1.0, this.carveHoldTime * 1.15);
-        this.speed = Math.min(21.5, this.speed + 1.45 * boost);
+        this.speed = Math.min(24.5, this.speed + 1.5 * boost);
         this.pumpCharge = Math.min(1.0, this.pumpCharge + 0.36 * boost);
+        this.addNitro(7.5 * boost);
         this.deckFlexVel += 3.2 * boost;
         this.pumpCooldown = 0.32;
         this.carveHoldTime = 0;
@@ -308,19 +635,24 @@ export class LongboardSim {
     }
     this.pumpCharge = Math.max(0, this.pumpCharge - dt * 0.16);
 
-    // 4. Pushing & Footbraking
+    // 5. Pushing & Footbraking
     const canPush =
-      input.push && !input.brake && !this.isSliding && !this.isRampAir && !isTrickActive && this.speed < 20.5;
+      input.push &&
+      !input.brake &&
+      !this.isSliding &&
+      !this.isRampAir &&
+      !isTrickActive &&
+      this.speed < 22.0;
     if (canPush) {
       const prevPhase = this.pushPhase;
       this.isPushing = true;
       this.pushPhase = (this.pushPhase + dt * 1.65) % 1.0;
       if (prevPhase < 0.38 && this.pushPhase >= 0.38) {
-        this.speed = Math.min(21.5, this.speed + 2.1);
+        this.speed = Math.min(23.5, this.speed + 2.2);
         this.deckFlexVel += 2.6;
         this.callbacks.onPushKick?.();
       }
-      this.speed += 1.45 * dt;
+      this.speed += 1.6 * dt;
     } else {
       this.isPushing = false;
       this.pushPhase = THREE.MathUtils.lerp(this.pushPhase, 0, Math.min(1, dt * 8));
@@ -328,22 +660,43 @@ export class LongboardSim {
 
     this.isBraking = input.brake && !isTrickActive && !this.isSliding && !this.isRampAir;
 
-    // 5. Longitudinal downhill velocity dynamics
-    const downhillAccel = this.isRampAir ? 0.1 : 9.81 * Math.max(0, -this.trackSample.grade) * 1.18;
-    const rollingDrag = this.isRampAir ? 0.02 : 0.095 + Math.abs(this.lean) * 0.042;
-    const airDrag = 0.0022 * this.speed * this.speed;
-    const slideDecel = this.isSliding ? 4.8 : 0; // smooth controlled Coleman speed check!
-    const brakeDecel = this.isBraking ? 9.5 : 0;
+    // 6. Longitudinal downhill velocity dynamics (with Biome slopeMult, Sand drag, Ice glide, & Nitro Boost!)
+    const downhillAccel = this.isRampAir
+      ? 0.12
+      : 9.81 * Math.max(0, -this.trackSample.grade) * 1.18 * this.biome.slopeMult;
+    const nitroAccel = this.nitroActive ? 14.5 : 0;
+    const sandDrag = this.onSand && !this.nitroActive ? 5.2 : 0;
+    const wallAccel = this.isWallCarving ? 1.8 : 0;
+    const rollingDrag = this.isRampAir
+      ? 0.02
+      : (0.092 + Math.abs(this.lean) * 0.04) * this.biome.dragMult * (this.onIce ? 0.55 : 1.0);
+    const airDrag = 0.002 * this.speed * this.speed * (this.nitroActive ? 0.45 : 1.0);
+    // Ice makes Coleman slides super long & low-decel!
+    const slideDecel = this.isSliding ? (this.onIce || this.biome.primaryId === 'snow' ? 1.85 : 4.5) : 0;
+    const brakeDecel = this.isBraking ? 9.8 : 0;
 
-    this.speed += (downhillAccel - rollingDrag - airDrag - brakeDecel - slideDecel) * dt;
-    const minCruise = this.isBraking ? 0.0 : this.isSliding ? 6.5 : 8.5;
+    this.speed +=
+      (downhillAccel + nitroAccel + wallAccel - rollingDrag - airDrag - sandDrag - brakeDecel - slideDecel) *
+      dt;
+
+    const maxSpeed = this.nitroActive
+      ? 28.5
+      : this.biome.primaryId === 'canyon' || this.biome.primaryId === 'snow'
+      ? 25.5
+      : 23.5;
+    const minCruise = this.isBraking
+      ? 0.0
+      : this.onSand && !this.nitroActive
+      ? 5.8
+      : this.isSliding
+      ? 6.5
+      : 8.8;
     this.speed = THREE.MathUtils.clamp(
       this.speed * (1 - (1 - trickSpeedDamp) * dt * 0.2),
       minCruise,
-      23.5
+      maxSpeed
     );
 
-    // Braking smoothly down to near-zero enters Full Stop & automatically wakes the Trick/Pause Panel!
     if (this.isBraking && this.speed < 0.75) {
       this.speed = 0;
       this.isStopped = true;
@@ -353,10 +706,16 @@ export class LongboardSim {
       return;
     }
 
-    // 6. Steering & Heading Offset
-    const turnScale = this.isRampAir ? 0.22 : this.isSliding ? 0.72 : 1.0;
-    const turnRate = this.lean * (1.28 + Math.min(this.speed, 16) * 0.025) * turnScale;
-    const autoAlign = -this.headingOffset * (absSteer < 0.1 ? 2.4 : 0.85);
+    // 7. Steering & Heading Offset (with ice drift inertia!)
+    const turnScale = this.isRampAir
+      ? 0.24
+      : this.isSliding
+      ? 0.72
+      : this.onIce
+      ? 0.85
+      : 1.0;
+    const turnRate = this.lean * (1.3 + Math.min(this.speed, 18) * 0.026) * turnScale;
+    const autoAlign = -this.headingOffset * (absSteer < 0.1 ? 2.4 * effectiveGrip : 0.85 * effectiveGrip);
     const roadCurveComp = -this.trackSample.curvature * this.speed * 0.52;
 
     this.headingOffset += (turnRate + autoAlign + roadCurveComp) * dt;
@@ -373,26 +732,41 @@ export class LongboardSim {
     this.s += forwardStep / Math.max(0.5, arcRate);
     this.lateral += lateralStep;
 
-    // Guardrail / Cliff edge contact: soft carve cushion at normal speed, WIPEOUT slam at high speed + steep angle!
+    // Check Banked Wall on left edge BEFORE clamping left guardrail!
+    const wallHit = !this.isRampAir ? sampleBankedWallAt(this.s, this.lateral) : null;
+    const leftLimit = wallHit ? -5.52 : -SAFE_LATERAL_LIMIT;
+
     if (this.lateral > SAFE_LATERAL_LIMIT) {
       const over = this.lateral - SAFE_LATERAL_LIMIT;
       this.lateral = SAFE_LATERAL_LIMIT;
-      if (this.speed > 14.4 && this.headingOffset > 0.36 && !this.isRampAir) {
-        this.headingOffset = -0.15;
-        this.triggerBail('高速猛撞海岸护栏', -1);
-        return;
+      if (this.speed > 15.2 && this.headingOffset > 0.38 && !this.isRampAir && !this.nitroActive) {
+        if (this.hasShield) {
+          this.hasShield = false;
+          this.headingOffset = -0.22;
+          this.callbacks.onGuardrailTouch?.();
+        } else {
+          this.headingOffset = -0.15;
+          this.triggerBail('高速猛撞海岸护栏', -1);
+          return;
+        }
       }
       if (this.headingOffset > 0.04) {
         this.headingOffset = -Math.min(0.22, this.headingOffset * 0.45);
         if (over > 0.02) this.callbacks.onGuardrailTouch?.();
       }
-    } else if (this.lateral < -SAFE_LATERAL_LIMIT) {
-      const over = -SAFE_LATERAL_LIMIT - this.lateral;
-      this.lateral = -SAFE_LATERAL_LIMIT;
-      if (this.speed > 14.4 && this.headingOffset < -0.36 && !this.isRampAir) {
-        this.headingOffset = 0.15;
-        this.triggerBail('高速刮蹭樱花崖沿', 1);
-        return;
+    } else if (this.lateral < leftLimit) {
+      const over = leftLimit - this.lateral;
+      this.lateral = leftLimit;
+      if (!wallHit && this.speed > 15.2 && this.headingOffset < -0.38 && !this.isRampAir && !this.nitroActive) {
+        if (this.hasShield) {
+          this.hasShield = false;
+          this.headingOffset = 0.22;
+          this.callbacks.onGuardrailTouch?.();
+        } else {
+          this.headingOffset = 0.15;
+          this.triggerBail('高速刮蹭岩壁护沿', 1);
+          return;
+        }
       }
       if (this.headingOffset < -0.04) {
         this.headingOffset = Math.min(0.22, -this.headingOffset * 0.45);
@@ -400,32 +774,85 @@ export class LongboardSim {
       }
     }
 
-    // 7. 3D Coastal Launch Ramps & Parabolic Big Air!
+    // 8. Check 50-50 Grind Rail Magnetic Lock-On!
+    const railSnap = findRailSnapCandidate(
+      this.s,
+      this.lateral,
+      this.airHeight,
+      this.airVelY,
+      this.ignoreRailId
+    );
+    if (railSnap) {
+      this.isGrinding = true;
+      this.activeRail = railSnap.rail;
+      this.grindTime = 0;
+      this.grindStyle = Math.abs(input.steer) > 0.55 ? 'boardslide' : '50_50';
+      this.isRampAir = false;
+      this.onRampId = -1;
+      this.airVelY = 0;
+      this.bulletTimeActive = false;
+      this.lateral = railSnap.lateral;
+      this.airHeight = railSnap.height;
+      this.rampPitch = Math.atan(railSnap.slopeDyDs);
+      this.callbacks.onGrindStart?.(this.grindStyle);
+      this.syncWorldPose();
+      return;
+    }
+
+    // 9. 3D Coastal & Mega Launch Ramps + Banked Wallrides + Parabolic Big Air!
     const rampHit = sampleRampAt(this.s, this.lateral);
     if (!this.isRampAir) {
       if (rampHit) {
         this.onRampId = rampHit.ramp.id;
+        this.onRampIsMega = rampHit.ramp.kind === 'mega';
         this.airHeight = rampHit.height;
         this.lastRampSlope = rampHit.slopeDyDs;
         const targetPitch = Math.atan(rampHit.slopeDyDs);
         this.rampPitch += (targetPitch - this.rampPitch) * Math.min(1, dt * 16);
+        this.isWallCarving = false;
+        this.wallRoll += (0 - this.wallRoll) * Math.min(1, dt * 10);
       } else if (this.onRampId !== -1) {
-        // Just cleared the lip of the coastal ramp -> LAUNCH INTO BIG AIR!
+        // Launched cleanly off ramp lip!
+        const isMega = this.onRampIsMega;
         this.onRampId = -1;
+        this.onRampIsMega = false;
         this.isRampAir = true;
-        this.airVelY = Math.max(6.8, this.speed * Math.max(0.38, this.lastRampSlope) * 1.18);
-        this.speed = Math.min(23.5, this.speed + 1.8);
-        this.callbacks.onRampLaunch?.(this.airVelY);
+        const baseLaunch = isMega ? 10.6 : 7.1;
+        const nitroBonus = this.nitroActive ? 1.24 : 1.0;
+        this.airVelY = Math.max(
+          baseLaunch,
+          this.speed * Math.max(0.4, this.lastRampSlope) * (isMega ? 1.28 : 1.18) * nitroBonus
+        );
+        this.speed = Math.min(28.5, this.speed + (isMega ? 2.6 : 1.8));
+        this.addNitro(isMega ? 16 : 10);
+        this.callbacks.onRampLaunch?.(this.airVelY, isMega);
+      } else if (wallHit && wallHit.wallFrac > 0.14) {
+        this.isWallCarving = true;
+        this.airHeight = wallHit.height;
+        this.wallRoll += (wallHit.rollAngle - this.wallRoll) * Math.min(1, dt * 14);
+        this.rampPitch += (0 - this.rampPitch) * Math.min(1, dt * 12);
+        this.addNitro(dt * 9);
+        if (!this.wasWallCarving) {
+          this.callbacks.onWallCarveStart?.();
+        }
       } else {
+        this.isWallCarving = false;
         this.airHeight = 0;
+        this.wallRoll += (0 - this.wallRoll) * Math.min(1, dt * 10);
         this.rampPitch += (0 - this.rampPitch) * Math.min(1, dt * 12);
       }
+      this.wasWallCarving = this.isWallCarving;
     } else {
-      // Airborne parabola with floaty arcade-cinema gravity!
-      const gravity = 15.8;
+      // Airborne parabola
+      const gravity = 15.6;
       this.airVelY -= gravity * dt;
       this.airHeight += this.airVelY * dt;
-      this.rampPitch += (THREE.MathUtils.clamp(this.airVelY * 0.045, -0.22, 0.35) - this.rampPitch) * Math.min(1, dt * 8);
+      this.rampPitch +=
+        (THREE.MathUtils.clamp(this.airVelY * 0.045, -0.22, 0.36) - this.rampPitch) *
+        Math.min(1, dt * 8);
+      this.wallRoll += (0 - this.wallRoll) * Math.min(1, dt * 10);
+      this.isWallCarving = false;
+      this.wasWallCarving = false;
 
       const groundFloor = rampHit ? rampHit.height : 0;
       if (this.airHeight <= groundFloor && this.airVelY < 0) {
@@ -433,12 +860,46 @@ export class LongboardSim {
         this.airHeight = groundFloor;
         this.airVelY = 0;
         this.isRampAir = false;
-        this.deckFlexVel += Math.min(8.0, impact * 0.65);
+        this.bulletTimeActive = false;
+        this.bulletTimeTimer = 0;
+        this.deckFlexVel += Math.min(8.5, impact * 0.65);
         this.callbacks.onRampLand?.(impact);
       }
     }
 
-    // 8. Check Glowing Sakura Petal Line Collection!
+    // 10. Check Glowing Sakura Petal Lines (with Petal Magnet range boost!)
+    this.checkCollections();
+
+    // 11. Bamboo Deck Flex spring-damper
+    const targetFlex = this.isRampAir
+      ? -0.05
+      : Math.abs(this.lean) * 0.35 + (this.isPushing ? 0.25 : 0) + this.slideBlend * 0.42;
+    const flexAcc = (targetFlex - this.deckFlex) * 145.0 - this.deckFlexVel * 14.0;
+    this.deckFlexVel += flexAcc * dt;
+    this.deckFlex = THREE.MathUtils.clamp(this.deckFlex + this.deckFlexVel * dt, -0.15, 1.0);
+
+    if (!this.isRampAir) {
+      this.wheelSpin += (this.speed / 0.036) * (this.isSliding ? 0.35 : 1.0) * dt;
+    }
+    this.truckSteer = this.lean * 0.28;
+    this.carveIntensity = THREE.MathUtils.clamp(
+      Math.abs(this.lean) * (this.speed / 14.0) +
+        this.slideBlend * 0.75 +
+        (this.nitroActive ? 0.65 : 0) +
+        (this.isWallCarving ? 0.5 : 0),
+      0,
+      1
+    );
+
+    this.syncWorldPose();
+  }
+
+  private checkCollections(): void {
+    const magnetOn = this.magnetTimer > 0;
+    const dsLim = magnetOn ? 9.5 : 1.9;
+    const dlLim = magnetOn ? 7.8 : 1.5;
+    const dhLim = magnetOn ? 6.2 : 1.9;
+
     const lineIdx = Math.floor((this.s - 35) / 92);
     for (let li = Math.max(0, lineIdx); li <= lineIdx + 1; li++) {
       const orbs = getPetalLineForSegment(li);
@@ -447,42 +908,22 @@ export class LongboardSim {
         const ds = Math.abs(this.s - orb.s);
         const dl = Math.abs(this.lateral - orb.lateral);
         const dh = Math.abs(this.airHeight + 0.85 - orb.heightOffset);
-        if (ds < 1.9 && dl < 1.45 && dh < 1.85) {
+        if (ds < dsLim && dl < dlLim && dh < dhLim) {
           this.collectedOrbIds.add(orb.id);
           this.petalsCollectedTotal++;
+          this.addNitro(6.5);
           const prevCount = this.lineCounts.get(orb.lineId) ?? 0;
           const nextCount = prevCount + 1;
           this.lineCounts.set(orb.lineId, nextCount);
           const lineDone = nextCount >= orb.lineSize;
           if (lineDone) {
-            this.speed = Math.min(23.5, this.speed + 1.8);
+            this.speed = Math.min(28.5, this.speed + 2.0);
+            this.addNitro(16);
           }
           this.callbacks.onPetalCollect?.(orb, lineDone);
         }
       }
     }
-
-    // 9. Bamboo Deck Flex spring-damper
-    const targetFlex =
-      this.isRampAir
-        ? -0.05
-        : Math.abs(this.lean) * 0.35 + (this.isPushing ? 0.25 : 0) + this.slideBlend * 0.42;
-    const flexAcc = (targetFlex - this.deckFlex) * 145.0 - this.deckFlexVel * 14.0;
-    this.deckFlexVel += flexAcc * dt;
-    this.deckFlex = THREE.MathUtils.clamp(this.deckFlex + this.deckFlexVel * dt, -0.15, 1.0);
-
-    // Wheel spin & carve telemetry
-    if (!this.isRampAir) {
-      this.wheelSpin += (this.speed / 0.036) * (this.isSliding ? 0.35 : 1.0) * dt;
-    }
-    this.truckSteer = this.lean * 0.28;
-    this.carveIntensity = THREE.MathUtils.clamp(
-      Math.abs(this.lean) * (this.speed / 14.0) + this.slideBlend * 0.75,
-      0,
-      1
-    );
-
-    this.syncWorldPose();
   }
 
   public syncWorldPose(): void {

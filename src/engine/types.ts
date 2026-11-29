@@ -19,11 +19,33 @@ export type TrickId =
 
 export type BeatRating = 'PERFECT' | 'SMOOTH' | 'NONE';
 
-export type CameraMode = 'chase' | 'side' | 'low';
+export type CameraMode = 'chase' | 'side' | 'low' | 'extreme';
 
 export type GameMode = 'cruise' | 'challenge';
 
 export type QualityMode = 'cinema' | 'lite';
+
+export type BiomeId = 'sakura' | 'beach' | 'canyon' | 'snow';
+
+export type GrindStyle = '50_50' | 'boardslide';
+
+export type PowerupKind = 'shield' | 'magnet' | 'nitro_can';
+
+export interface BiomeDef {
+  id: BiomeId;
+  name: string;
+  badge: string;
+  accent: string;
+}
+
+export const BIOME_ORDER: BiomeId[] = ['sakura', 'beach', 'canyon', 'snow'];
+
+export const BIOME_DEFS: Record<BiomeId, BiomeDef> = {
+  sakura: { id: 'sakura', name: '镰仓樱花海岸', badge: '🌸 樱花海岸', accent: '#ff6ba9' },
+  beach: { id: 'beach', name: '落日金沙栈道', badge: '🏖️ 落日金沙', accent: '#ff924c' },
+  canyon: { id: 'canyon', name: '悬崖乱石急坡', badge: '🪨 乱石峡谷', accent: '#ef4444' },
+  snow: { id: 'snow', name: '雪山海湾冰坡', badge: '❄️ 冰雪急坡', accent: '#38bdf8' },
+};
 
 export interface TrickDef {
   id: TrickId;
@@ -40,7 +62,6 @@ export interface TrickDef {
 }
 
 export const TRICK_DEFS: Record<TrickId, TrickDef> = {
-  // === 🩰 Longboard Dancing 走板舞步系 ===
   cross_step: {
     id: 'cross_step',
     category: 'dancing',
@@ -107,8 +128,6 @@ export const TRICK_DEFS: Record<TrickId, TrickDef> = {
     flipsStance: false,
     color: '#c084fc',
   },
-
-  // === 🔥 Longboard Freestyle 长板平花神招系 ===
   bigspin: {
     id: 'bigspin',
     category: 'freestyle',
@@ -203,8 +222,6 @@ export const TRICK_DEFS: Record<TrickId, TrickDef> = {
     airFriendly: true,
     color: '#8b5cf6',
   },
-
-  // === ⚖️ Balance Bridge ===
   manual: {
     id: 'manual',
     category: 'balance',
@@ -245,7 +262,6 @@ export const TRICK_ORDER: TrickId[] = [
   'manual',
 ];
 
-// Iconic Longboard Dancing "一条线" sequence triggered by Q / One-Key Flow Line!
 export const SIGNATURE_LINE_SEQUENCE: TrickId[] = [
   'cross_step',
   'look_back',
@@ -359,9 +375,9 @@ export const DECK_PRESETS: DeckPreset[] = [
 ];
 
 export interface InputState {
-  steer: number; // -1 (left) to +1 (right)
+  steer: number;
   push: boolean;
   brake: boolean;
-  slide: boolean; // Coleman Glove-Down Drift Slide (Shift)
+  slide: boolean;
   manual: boolean;
 }

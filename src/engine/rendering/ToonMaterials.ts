@@ -301,7 +301,47 @@ export function createDeckTopTexture(preset: DeckPreset): THREE.CanvasTexture {
 }
 
 /**
- * Anime Sky Dome shader: Shinkai-inspired deep cerulean zenith -> sakura pastel horizon -> golden sun.
+ * Glowing neon anime chevron booster strip texture for Turbo Boost Pads!
+ */
+export function createTurboPadTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#14172b';
+  ctx.fillRect(0, 0, w, h);
+
+  // Side neon borders
+  ctx.fillStyle = '#22d3ee';
+  ctx.fillRect(8, 0, 14, h);
+  ctx.fillRect(w - 22, 0, 14, h);
+
+  // 4 bold glowing cyan-pink chevrons pointing forward (-Z / top of canvas)
+  for (let i = 0; i < 4; i++) {
+    const cy = 65 + i * 120;
+    ctx.strokeStyle = i % 2 === 0 ? '#38f2ff' : '#ff72b6';
+    ctx.lineWidth = 22;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(46, cy + 48);
+    ctx.lineTo(w * 0.5, cy - 22);
+    ctx.lineTo(w - 46, cy + 48);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Anime Sky Dome shader with live V3.0 biome color uniforms (Sakura / Sunset Beach / Red Canyon / Snow).
  */
 export function createAnimeSkyMaterial(sunDir: THREE.Vector3): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -310,6 +350,9 @@ export function createAnimeSkyMaterial(sunDir: THREE.Vector3): THREE.ShaderMater
     uniforms: {
       uSunDir: { value: sunDir.clone().normalize() },
       uTime: { value: 0 },
+      uZenith: { value: new THREE.Color('#2873e6') },
+      uMid: { value: new THREE.Color('#6bc2fa') },
+      uHorizon: { value: new THREE.Color('#ffd9e0') },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldDir;
@@ -321,6 +364,9 @@ export function createAnimeSkyMaterial(sunDir: THREE.Vector3): THREE.ShaderMater
     fragmentShader: /* glsl */ `
       uniform vec3 uSunDir;
       uniform float uTime;
+      uniform vec3 uZenith;
+      uniform vec3 uMid;
+      uniform vec3 uHorizon;
       varying vec3 vWorldDir;
 
       float hash(vec2 p) {
@@ -353,20 +399,16 @@ export function createAnimeSkyMaterial(sunDir: THREE.Vector3): THREE.ShaderMater
         vec3 d = normalize(vWorldDir);
         float h = clamp(d.y, -0.2, 1.0);
 
-        // Anime coastal sky palette: cerulean zenith -> azure mid -> sakura-peach horizon
-        vec3 zenith = vec3(0.16, 0.45, 0.90);
-        vec3 midSky = vec3(0.42, 0.76, 0.98);
-        vec3 horizon = vec3(1.00, 0.85, 0.88);
-        vec3 seaMist = vec3(0.75, 0.89, 0.98);
+        vec3 seaMist = mix(uHorizon, uMid, 0.35);
 
-        vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.32, h));
-        col = mix(col, zenith, smoothstep(0.28, 0.85, h));
+        vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.32, h));
+        col = mix(col, uZenith, smoothstep(0.28, 0.85, h));
         col = mix(seaMist, col, smoothstep(-0.12, 0.04, h));
 
         // Stylized warm sun glow & crisp anime sun disc
         float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
         col += vec3(1.0, 0.78, 0.65) * pow(sunDot, 10.0) * 0.45;
-        col += vec3(1.0, 0.95, 0.84) * smoothstep(0.9965, 0.9982, sunDot) * 1.1;
+        col += vec3(1.0, 0.95, 0.84) * smoothstep(0.9965, 0.9982, sunDot) * 1.05;
 
         // Billowing cel-shaded Shinkai cumulus clouds above horizon
         if (d.y > 0.02) {
@@ -374,12 +416,11 @@ export function createAnimeSkyMaterial(sunDir: THREE.Vector3): THREE.ShaderMater
           float n = fbm(cloudUV);
           float cloudMask = smoothstep(0.50, 0.56, n) * smoothstep(0.02, 0.14, d.y) * smoothstep(0.85, 0.35, d.y);
           float cloudShade = smoothstep(0.54, 0.68, fbm(cloudUV + vec2(0.18, -0.12)));
-          vec3 cloudShadowCol = vec3(0.78, 0.83, 0.97);
+          vec3 cloudShadowCol = mix(vec3(0.76, 0.82, 0.96), uHorizon, 0.26);
           vec3 cloudLitCol = vec3(1.0, 0.98, 0.99);
           vec3 cloudCol = mix(cloudShadowCol, cloudLitCol, cloudShade);
-          // Warm pink rim toward sun
-          cloudCol += vec3(1.0, 0.72, 0.78) * pow(sunDot, 4.0) * 0.28;
-          col = mix(col, cloudCol, cloudMask * 0.92);
+          cloudCol += uHorizon * pow(sunDot, 4.0) * 0.28;
+          col = mix(col, cloudCol, cloudMask * 0.90);
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -389,7 +430,7 @@ export function createAnimeSkyMaterial(sunDir: THREE.Vector3): THREE.ShaderMater
 }
 
 /**
- * Stylized cel-shaded sparkling anime Pacific ocean shader.
+ * Stylized cel-shaded sparkling anime Pacific ocean shader with live V3.0 biome tinting.
  */
 export function createAnimeOceanMaterial(sunDir: THREE.Vector3): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -397,13 +438,16 @@ export function createAnimeOceanMaterial(sunDir: THREE.Vector3): THREE.ShaderMat
       uTime: { value: 0 },
       uSunDir: { value: sunDir.clone().normalize() },
       uCamPos: { value: new THREE.Vector3() },
+      uShallow: { value: new THREE.Color('#29c2e0') },
+      uMidSea: { value: new THREE.Color('#1a80d9') },
+      uDeepSea: { value: new THREE.Color('#144dad') },
+      uFog: { value: new THREE.Color('#f4dfec') },
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
       varying vec3 vWorldPos;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
-        // Gentle stylized swell
         wp.y += sin(wp.x * 0.09 + uTime * 1.3) * 0.22 + cos(wp.z * 0.07 + uTime * 1.1) * 0.18;
         vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -413,6 +457,10 @@ export function createAnimeOceanMaterial(sunDir: THREE.Vector3): THREE.ShaderMat
       uniform float uTime;
       uniform vec3 uSunDir;
       uniform vec3 uCamPos;
+      uniform vec3 uShallow;
+      uniform vec3 uMidSea;
+      uniform vec3 uDeepSea;
+      uniform vec3 uFog;
       varying vec3 vWorldPos;
 
       float hash(vec2 p) {
@@ -423,42 +471,32 @@ export function createAnimeOceanMaterial(sunDir: THREE.Vector3): THREE.ShaderMat
         vec2 p = vWorldPos.xz;
         float dist = length(p - uCamPos.xz);
 
-        // Stepped coastal turquoise -> deep cobalt bands with sleek anime wave streaks
         float wave1 = sin(p.x * 0.24 + p.y * 0.05 + uTime * 1.45);
         float wave2 = sin(p.x * 0.11 - p.y * 0.19 + uTime * 1.05 + sin(p.x * 0.07) * 1.8);
         float streak = sin(p.x * 0.55 + sin(p.y * 0.12 + uTime * 0.9) * 2.2 - uTime * 1.9);
         float w = (wave1 + wave2) * 0.5;
 
-        vec3 shallow = vec3(0.16, 0.76, 0.88);
-        vec3 midSea  = vec3(0.10, 0.50, 0.85);
-        vec3 deepSea = vec3(0.08, 0.30, 0.68);
-
         float coastT = smoothstep(8.0, 120.0, vWorldPos.x - (uCamPos.x - 10.0));
-        vec3 col = mix(shallow, midSea, smoothstep(0.0, 0.42, coastT + w * 0.06));
-        col = mix(col, deepSea, smoothstep(0.42, 1.0, coastT));
+        vec3 col = mix(uShallow, uMidSea, smoothstep(0.0, 0.42, coastT + w * 0.06));
+        col = mix(col, uDeepSea, smoothstep(0.42, 1.0, coastT));
 
-        // Sleek horizontal cel-shaded wave highlight ripples
         float band = smoothstep(0.76, 0.84, streak) * (1.0 - smoothstep(40.0, 260.0, dist));
-        col = mix(col, vec3(0.62, 0.93, 1.0), band * 0.38);
+        col = mix(col, vec3(0.66, 0.94, 1.0), band * 0.36);
 
-        // Shoreline white foam lines near coastal bluff
         float foamWave = sin(vWorldPos.x * 0.55 - uTime * 2.2 + sin(vWorldPos.z * 0.08) * 1.8);
         float foamMask = smoothstep(0.84, 0.92, foamWave) * (1.0 - smoothstep(10.0, 48.0, abs(vWorldPos.x - uCamPos.x)));
         col = mix(col, vec3(0.96, 0.99, 1.0), foamMask * 0.65);
 
-        // Crisp glittering anime sun diamond sparkles on water
         vec3 viewDir = normalize(uCamPos - vWorldPos);
         vec3 halfVec = normalize(normalize(uSunDir) + viewDir);
         vec3 fakeN = normalize(vec3(wave1 * 0.10, 1.0, wave2 * 0.10));
         float spec = pow(max(dot(fakeN, halfVec), 0.0), 48.0);
         vec2 cell = floor(p * 1.15 + vec2(0.0, uTime * 1.1));
         float glint = step(0.86, hash(cell)) * smoothstep(0.06, 0.22, spec);
-        col += vec3(1.0, 0.97, 0.88) * (glint * 0.9 + smoothstep(0.55, 0.68, spec) * 0.45);
+        col += vec3(1.0, 0.97, 0.88) * (glint * 0.9 + smoothstep(0.55, 0.68, spec) * 0.42);
 
-        // Horizon sakura-sky mist blend
         float fogT = smoothstep(120.0, 520.0, dist);
-        vec3 mistCol = vec3(0.92, 0.88, 0.94);
-        col = mix(col, mistCol, fogT);
+        col = mix(col, uFog, fogT);
 
         gl_FragColor = vec4(col, 1.0);
       }

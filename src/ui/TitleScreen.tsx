@@ -15,7 +15,7 @@ export function TitleScreen({ onStart }: TitleScreenProps) {
       <div />
       <div className="title-hero">
         <div className="title-kicker">
-          <span>🌸 SAKURA COAST V2 · 112 BPM LONGBOARD FLOW</span>
+          <span>🌸 SAKURA ODYSSEY V3.0 · 4 BIOMES × 50-50 × NITRO</span>
         </div>
         <h1 className="title-main">
           SAKURA
@@ -23,12 +23,12 @@ export function TitleScreen({ onStart }: TitleScreenProps) {
           DANCING
         </h1>
         <p className="title-sub">
-          沿着镰仓樱花海岸长坡一路压弯巡航！14 招长板 Dancing 走步、平花神招（回眸/遛狗/Fakie Bigspin/圆月/手抓板/小鲤鱼/前空翻/后空翻）+ 科尔曼手套漂移 + 真实翻车摔倒！
+          四大惊险地貌无缝穿梭（樱花海岸 → 落日金沙 → 乱石峡谷 → 冰雪急坡）！50-50 金属滑杆火花瀑布、40°大弯墙、巨型冲坡空翻、氮气加速撞碎乱石 + 14 招长板走板平花！
         </p>
 
         <div className="title-actions">
           <button className="ink-btn primary start-cta" onClick={() => onStart('cruise')}>
-            ▶ 自由巡航
+            ▶ 海岸大冒险
           </button>
           <button
             className="ink-btn"
@@ -47,9 +47,9 @@ export function TitleScreen({ onStart }: TitleScreenProps) {
         </div>
 
         <div className="title-hints">
-          <span className="hint-chip">A/D 或滑屏压弯 · SHIFT 科尔曼手套漂移 · S 刹停唤出面板</span>
-          <span className="hint-chip">X / V 空中后空翻 / 前空翻 · Q 一键社长级「一条线」</span>
-          <span className="hint-chip">TAB 随时唤醒完整招式库与设置</span>
+          <span className="hint-chip">E 氮气喷射碎石 / 空中子弹时间 · 靠近滑杆自动 50-50</span>
+          <span className="hint-chip">C 切换4种视角（含极速贴地）· X/V 空中空翻 · Q 一条线</span>
+          <span className="hint-chip">TAB 随时唤醒招式表与4大地貌一键传送</span>
           {bestScore > 0 && (
             <span className="hint-chip" style={{ background: '#ff5c99' }}>
               🏆 巡航最高 {bestScore.toLocaleString()}

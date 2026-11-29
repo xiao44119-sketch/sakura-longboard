@@ -1,20 +1,34 @@
-import type { BeatRating, GameMode, TrickId } from './types';
+import type { BeatRating, BiomeId, GameMode, GrindStyle, TrickId } from './types';
 
 /**
- * Shopify Skate-inspired zero-re-render mutable telemetry bridge.
+ * Shopify Skate-inspired zero-re-render mutable telemetry bridge (V3.0 Grand Odyssey).
  */
 export interface HudTelemetry {
   speedKmh: number;
   speedMs: number;
   distanceM: number;
-  leanNorm: number; // -1..1
-  deckFlex: number; // 0..1
-  isSwitch: boolean; // Fakie / Switch stance
-  isSliding: boolean; // Coleman Slide active
-  isRampAir: boolean; // Airborne off coastal ramp
-  isBailing: boolean; // Wipeout / falling animation active
-  isStopped: boolean; // Rider braked to a full stop
+  leanNorm: number;
+  deckFlex: number;
+  biomeId: BiomeId;
+  isSwitch: boolean;
+  isSliding: boolean;
+  isRampAir: boolean;
+  isGrinding: boolean;
+  grindStyle: GrindStyle;
+  isWallCarving: boolean;
+  onSand: boolean;
+  onIce: boolean;
+  isBailing: boolean;
+  isStopped: boolean;
   airHeight: number;
+  // Skills & Power-ups
+  nitroEnergy: number; // 0..100
+  nitroActive: boolean;
+  bulletTimeActive: boolean;
+  hasShield: boolean;
+  magnetLeft: number; // seconds
+  speedLineIntensity: number; // 0..1 drives radial anime speed lines!
+  // Trick & Flow
   activeTrick: TrickId | null;
   trickProgress: number;
   comboScore: number;
@@ -24,7 +38,7 @@ export interface HudTelemetry {
   petalsCollected: number;
   lineAutoActive: boolean;
   gameMode: GameMode;
-  challengeTimeLeft: number; // seconds left in 60s Flow Challenge
+  challengeTimeLeft: number;
   beatPhase: number;
   beatPulse: number;
   pumpCharge: number;
@@ -38,12 +52,24 @@ export const hudBridge: HudTelemetry = {
   distanceM: 0,
   leanNorm: 0,
   deckFlex: 0,
+  biomeId: 'sakura',
   isSwitch: false,
   isSliding: false,
   isRampAir: false,
+  isGrinding: false,
+  grindStyle: '50_50',
+  isWallCarving: false,
+  onSand: false,
+  onIce: false,
   isBailing: false,
   isStopped: false,
   airHeight: 0,
+  nitroEnergy: 45,
+  nitroActive: false,
+  bulletTimeActive: false,
+  hasShield: false,
+  magnetLeft: 0,
+  speedLineIntensity: 0,
   activeTrick: null,
   trickProgress: 0,
   comboScore: 0,

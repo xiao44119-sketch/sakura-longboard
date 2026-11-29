@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { hudBridge } from '../engine/hudBridge';
 import {
+  BIOME_DEFS,
+  BIOME_ORDER,
   DANCING_TRICKS,
   FREESTYLE_TRICKS,
   TRICK_DEFS,
+  type BiomeId,
   type CameraMode,
   type TrickId,
 } from '../engine/types';
@@ -13,6 +16,8 @@ interface HudOverlayProps {
   onTriggerTrick: (id: TrickId) => void;
   onTriggerLine: () => void;
   onTriggerBail: () => void;
+  onActivateSkill: () => void;
+  onWarpBiome: (biomeId: BiomeId) => void;
   onManualHold: (active: boolean) => void;
   onSlideHold: (active: boolean) => void;
   onResume: () => void;
@@ -23,18 +28,33 @@ const CAM_LABELS: Record<CameraMode, string> = {
   chase: '📷 追尾',
   side: '🎬 侧面',
   low: '👟 低机位',
+  extreme: '🎢 极速',
 };
 
+// Precomputed radial anime speed line rays around screen perimeter (zero runtime layout cost!)
+const SPEED_RAYS = Array.from({ length: 28 }, (_, i) => {
+  const angle = (i / 28) * Math.PI * 2 + (i % 2 === 0 ? 0.04 : -0.03);
+  const inner = 34 + (i % 3) * 5;
+  const outer = 68;
+  const x1 = 50 + Math.cos(angle) * inner;
+  const y1 = 50 + Math.sin(angle) * inner;
+  const x2 = 50 + Math.cos(angle) * outer;
+  const y2 = 50 + Math.sin(angle) * outer;
+  return { x1, y1, x2, y2, w: i % 3 === 0 ? 0.55 : 0.32 };
+});
+
 /**
- * V2.1 Ultra-Clean Cinema HUD:
- * - Top-center slim Score pill + AT MOST ONE tiny single-line trick/combo tag right underneath!
- * - Bulky Trick Dock & Controls Modal stay hidden during active skating -> woken on Tab/Esc or full Brake Stop!
- * - Zero 60fps React re-renders (high-frequency meters write straight to DOM refs via rAF).
+ * V3.0 Ultra-Clean Minimal Cinema HUD:
+ * - Preserves unobstructed skater view: Top-center slim Score + Biome + 4px Nitro strip + AT MOST ONE tiny whisper tag underneath!
+ * - Radial Anime Speed Lines & Bullet-Time vignette driven via direct DOM refs at 60fps (zero React re-renders).
+ * - Full Trick Dock, Biome Teleport Warps & Settings stay hidden until Tab/Esc or full Brake Stop!
  */
 export function HudOverlay({
   onTriggerTrick,
   onTriggerLine,
   onTriggerBail,
+  onActivateSkill,
+  onWarpBiome,
   onManualHold,
   onSlideHold,
   onResume,
@@ -71,12 +91,20 @@ export function HudOverlay({
 
   // Direct DOM refs updated at 60fps without React re-renders
   const totalScoreRef = useRef<HTMLSpanElement>(null);
+  const biomeRef = useRef<HTMLSpanElement>(null);
   const distanceRef = useRef<HTMLSpanElement>(null);
   const petalsRef = useRef<HTMLSpanElement>(null);
   const timerRef = useRef<HTMLSpanElement>(null);
+  const nitroFillRef = useRef<HTMLDivElement>(null);
   const speedRef = useRef<HTMLSpanElement>(null);
   const stanceRef = useRef<HTMLSpanElement>(null);
   const leanDotRef = useRef<HTMLDivElement>(null);
+  const nitroReadyRef = useRef<HTMLButtonElement>(null);
+  const shieldChipRef = useRef<HTMLSpanElement>(null);
+  const magnetChipRef = useRef<HTMLSpanElement>(null);
+
+  const speedLinesRef = useRef<SVGSVGElement>(null);
+  const bulletVignetteRef = useRef<HTMLDivElement>(null);
 
   const singlePillRef = useRef<HTMLDivElement>(null);
   const comboInlineRef = useRef<HTMLSpanElement>(null);
@@ -86,7 +114,6 @@ export function HudOverlay({
   const beatRightRef = useRef<HTMLDivElement>(null);
   const beatZoneRef = useRef<HTMLDivElement>(null);
 
-  // Ref mirror of showCallout so rAF knows whether a trick text is currently shown
   const showCalloutRef = useRef(false);
   showCalloutRef.current = showCallout;
 
@@ -98,6 +125,11 @@ export function HudOverlay({
       if (totalScoreRef.current) {
         totalScoreRef.current.textContent = Math.round(hudBridge.totalScore).toLocaleString();
       }
+      if (biomeRef.current) {
+        const bDef = BIOME_DEFS[hudBridge.biomeId];
+        biomeRef.current.textContent = bDef.badge;
+        biomeRef.current.style.color = bDef.accent;
+      }
       if (distanceRef.current) {
         distanceRef.current.textContent = `${Math.round(hudBridge.distanceM)}m`;
       }
@@ -107,6 +139,14 @@ export function HudOverlay({
       if (timerRef.current) {
         timerRef.current.textContent = `⏱ ${hudBridge.challengeTimeLeft.toFixed(1)}s`;
       }
+      if (nitroFillRef.current) {
+        nitroFillRef.current.style.width = `${hudBridge.nitroEnergy.toFixed(1)}%`;
+        nitroFillRef.current.className = hudBridge.nitroActive
+          ? 'slim-nitro-fill burning'
+          : hudBridge.nitroEnergy >= 28
+          ? 'slim-nitro-fill ready'
+          : 'slim-nitro-fill';
+      }
       if (speedRef.current) {
         speedRef.current.textContent = String(Math.round(hudBridge.speedKmh));
       }
@@ -115,16 +155,34 @@ export function HudOverlay({
           ? '💥 摔倒'
           : hudBridge.isStopped
           ? '⏸ 已刹停'
+          : hudBridge.nitroActive
+          ? '🔥 氮气'
+          : hudBridge.bulletTimeActive
+          ? '⏱️ 子弹时间'
+          : hudBridge.isGrinding
+          ? hudBridge.grindStyle === 'boardslide'
+            ? '⚡ 横板滑杆'
+            : '⚡ 50-50'
+          : hudBridge.isWallCarving
+          ? '🧱 弯墙'
           : hudBridge.isSliding
           ? '🧤 漂移'
           : hudBridge.isRampAir
-          ? '🌊 腾空'
+          ? '🚀 腾空'
+          : hudBridge.onSand
+          ? '🏖️ 沙地'
+          : hudBridge.onIce
+          ? '❄️ 冰面'
           : hudBridge.isSwitch
           ? 'FAKIE'
           : 'REGULAR';
         stanceRef.current.textContent = label;
         stanceRef.current.className = hudBridge.isBailing
           ? 'mini-stance bail'
+          : hudBridge.nitroActive
+          ? 'mini-stance nitro'
+          : hudBridge.isGrinding || hudBridge.bulletTimeActive
+          ? 'mini-stance grind'
           : hudBridge.isSliding
           ? 'mini-stance slide'
           : hudBridge.isSwitch
@@ -134,6 +192,39 @@ export function HudOverlay({
       if (leanDotRef.current) {
         const pct = 50 + hudBridge.leanNorm * 44;
         leanDotRef.current.style.left = `${pct.toFixed(1)}%`;
+      }
+      if (nitroReadyRef.current) {
+        const canFire = hudBridge.nitroEnergy >= (hudBridge.isRampAir ? 20 : 28);
+        nitroReadyRef.current.style.opacity = canFire || hudBridge.nitroActive ? '1' : '0.45';
+        nitroReadyRef.current.textContent = hudBridge.isRampAir
+          ? '⏱️ E 慢镜'
+          : hudBridge.nitroActive
+          ? '🔥 喷射中'
+          : '🔥 E 氮气';
+        nitroReadyRef.current.className = hudBridge.nitroActive
+          ? 'ink-btn mini-nitro-btn active'
+          : canFire
+          ? 'ink-btn mini-nitro-btn ready'
+          : 'ink-btn mini-nitro-btn';
+      }
+      if (shieldChipRef.current) {
+        shieldChipRef.current.style.display = hudBridge.hasShield ? 'inline-flex' : 'none';
+      }
+      if (magnetChipRef.current) {
+        if (hudBridge.magnetLeft > 0.05) {
+          magnetChipRef.current.style.display = 'inline-flex';
+          magnetChipRef.current.textContent = `🧲 ${hudBridge.magnetLeft.toFixed(0)}s`;
+        } else {
+          magnetChipRef.current.style.display = 'none';
+        }
+      }
+
+      // Anime Radial Speed Lines & Bullet-Time Vignette
+      if (speedLinesRef.current) {
+        speedLinesRef.current.style.opacity = (hudBridge.speedLineIntensity * 0.72).toFixed(3);
+      }
+      if (bulletVignetteRef.current) {
+        bulletVignetteRef.current.style.opacity = hudBridge.bulletTimeActive ? '1' : '0';
       }
 
       // Single unified compact whisper pill right below Score!
@@ -172,10 +263,38 @@ export function HudOverlay({
 
   return (
     <div className="hud-layer">
-      {/* TOP-CENTER: Slim Score Strip + Single Compact Trick Tag Right Underneath */}
+      {/* FULLSCREEN ANIME RADIAL SPEED LINES (Nitro / Extreme Speed!) */}
+      <svg
+        ref={speedLinesRef}
+        className="speed-lines-overlay"
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        style={{ opacity: 0 }}
+      >
+        {SPEED_RAYS.map((r, i) => (
+          <line
+            key={i}
+            x1={r.x1}
+            y1={r.y1}
+            x2={r.x2}
+            y2={r.y2}
+            stroke={i % 2 === 0 ? '#ffffff' : '#bae6fd'}
+            strokeWidth={r.w}
+            strokeLinecap="round"
+          />
+        ))}
+      </svg>
+
+      {/* SUBTLE AIR BULLET-TIME SLOW-MO VIGNETTE */}
+      <div ref={bulletVignetteRef} className="bullet-vignette" style={{ opacity: 0 }} />
+
+      {/* TOP-CENTER: Slim Score + Biome + 4px Nitro Strip + Single Compact Whisper Pill Underneath */}
       <div className="top-center-stack">
         <div className="slim-score-bar">
-          <span className="slim-score-label">FLOW</span>
+          <span className="slim-biome-badge" ref={biomeRef}>
+            🌸 樱花海岸
+          </span>
+          <span className="slim-sep">·</span>
           <span className="slim-score-num" ref={totalScoreRef}>
             0
           </span>
@@ -195,6 +314,10 @@ export function HudOverlay({
               </span>
             </>
           )}
+          {/* Razor-thin 4px Nitro Energy Bar integrated seamlessly along bottom of Score Strip! */}
+          <div className="slim-nitro-track">
+            <div className="slim-nitro-fill" ref={nitroFillRef} style={{ width: '60%' }} />
+          </div>
         </div>
 
         {/* ONLY ONE single compact trick/combo whisper pill directly under score */}
@@ -208,9 +331,7 @@ export function HudOverlay({
                 {lastCallout.points > 0 && (
                   <span className="whisper-pts">+{lastCallout.points}</span>
                 )}
-                {lastCallout.rating === 'PERFECT' && (
-                  <span className="whisper-beat">✨</span>
-                )}
+                {lastCallout.rating === 'PERFECT' && <span className="whisper-beat">✨</span>}
               </>
             ) : (
               <span className="whisper-name" style={{ color: '#ff6ba9' }}>
@@ -227,7 +348,7 @@ export function HudOverlay({
 
       {/* TOP-RIGHT: Minimal unobtrusive 3 icon pills */}
       <div className="top-right-mini">
-        <button className="ink-btn mini-icon-btn" onClick={cycleCameraMode} title="切换镜头 (C)">
+        <button className="ink-btn mini-icon-btn" onClick={cycleCameraMode} title="切换4种镜头 (C)">
           {CAM_LABELS[cameraMode]}
         </button>
         <button
@@ -241,17 +362,17 @@ export function HudOverlay({
           className="ink-btn mini-icon-btn"
           style={{ background: panelOpen ? '#ffe066' : undefined }}
           onClick={togglePanelOpen}
-          title="唤醒招式面板 / 暂停 (TAB 或 ESC)"
+          title="招式表 / 地貌传送 / 暂停 (TAB 或 ESC)"
         >
           📋 招式 (TAB)
         </button>
       </div>
 
-      {/* BOTTOM-LEFT: Compact transparent Speed + Stance chip */}
+      {/* BOTTOM-LEFT: Compact Speed + Stance + Clickable Nitro/Bullet-Time Trigger + Active Powerups */}
       <div className="bottom-left-mini">
         <div className="mini-speed-pill">
           <span className="mini-speed-val" ref={speedRef}>
-            42
+            44
           </span>
           <span className="mini-speed-unit">km/h</span>
           <span className="mini-stance" ref={stanceRef}>
@@ -261,6 +382,22 @@ export function HudOverlay({
             <div className="mini-lean-dot" ref={leanDotRef} />
           </div>
         </div>
+
+        <button
+          ref={nitroReadyRef}
+          className="ink-btn mini-nitro-btn ready"
+          onClick={onActivateSkill}
+          title="地面按E氮气喷射 / 空中按E子弹时间慢动作"
+        >
+          🔥 E 氮气
+        </button>
+
+        <span ref={shieldChipRef} className="mini-powerup-chip shield" style={{ display: 'none' }}>
+          🛡️ 护盾
+        </span>
+        <span ref={magnetChipRef} className="mini-powerup-chip magnet" style={{ display: 'none' }}>
+          🧲 8s
+        </span>
       </div>
 
       {/* BOTTOM-CENTER: Razor-slim Beat Pulse Bar + subtle micro hint */}
@@ -271,26 +408,55 @@ export function HudOverlay({
           <div className="beat-pulse-R" ref={beatRightRef} />
         </div>
         <div className="micro-hint-line">
-          <span>TAB 招式表 · X/V 后/前空翻 · SHIFT 漂移 · Q 一条线 · S 刹停呼出菜单</span>
+          <span>E 氮气/子弹时间 · 滑杆自动50-50(L切横板) · C 切极速贴地视角 · TAB 招式与地貌传送</span>
         </div>
       </div>
 
-      {/* HOTKEY-WOKEN (TAB/ESC) OR STOP-TRIGGERED FULL TRICK & CONTROLS PANEL */}
+      {/* HOTKEY-WOKEN (TAB/ESC) OR STOP-TRIGGERED FULL TRICK, BIOME WARP & CONTROLS PANEL */}
       {panelOpen && !challengeResult && (
         <div className="control-panel-backdrop" onClick={onResume}>
           <div className="ink-card control-panel-card" onClick={(e) => e.stopPropagation()}>
             <div className="control-panel-head">
               <div>
-                <div style={{ fontSize: 11, fontWeight: 900, color: '#6b6384', letterSpacing: '0.08em' }}>
-                  SAKURA COAST V2.1 · BEST {bestScore.toLocaleString()}
+                <div
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 900,
+                    color: '#6b6384',
+                    letterSpacing: '0.08em',
+                  }}
+                >
+                  SAKURA ODYSSEY V3.0 · BEST {bestScore.toLocaleString()}
                 </div>
                 <h3 style={{ margin: '2px 0 0', fontSize: 19, fontWeight: 900 }}>
-                  🛹 招式动作库 & 滑行设置
+                  🛹 招式动作库 · 地貌传送 & 滑行设置
                 </h3>
               </div>
-              <button className="ink-btn primary" style={{ padding: '8px 16px', fontSize: 13 }} onClick={onResume}>
+              <button
+                className="ink-btn primary"
+                style={{ padding: '8px 16px', fontSize: 13 }}
+                onClick={onResume}
+              >
                 ▶ 继续滑行
               </button>
+            </div>
+
+            {/* V3.0 4-Biome Instant Teleport Row */}
+            <div className="panel-biome-row">
+              <span className="panel-row-label">🗺️ 地貌传送</span>
+              {BIOME_ORDER.map((bid) => {
+                const def = BIOME_DEFS[bid];
+                return (
+                  <button
+                    key={bid}
+                    className="ink-btn biome-warp-btn"
+                    style={{ borderColor: def.accent }}
+                    onClick={() => onWarpBiome(bid)}
+                  >
+                    {def.badge}
+                  </button>
+                );
+              })}
             </div>
 
             {/* Settings Quick Row */}
@@ -328,7 +494,7 @@ export function HudOverlay({
               </button>
             </div>
 
-            {/* Tabbed 14-Trick Interactive Dock */}
+            {/* Tabbed 14-Trick Interactive Dock + Nitro Skill */}
             <div className="panel-tabs-row">
               <button
                 className={`ink-btn tab-pill ${dockTab === 'dancing' ? 'active' : ''}`}
@@ -344,6 +510,9 @@ export function HudOverlay({
               </button>
               <button className="ink-btn tab-pill line-btn" onClick={onTriggerLine}>
                 ✨ Q 一键一条线
+              </button>
+              <button className="ink-btn tab-pill nitro-pill" onClick={onActivateSkill}>
+                🔥 E 氮气 / 子弹时间
               </button>
             </div>
 
@@ -381,7 +550,7 @@ export function HudOverlay({
                 onTouchEnd={() => onManualHold(false)}
               >
                 <span className="trick-btn-key">SPACE</span>
-                <span className="trick-btn-zh">翘板滑行</span>
+                <span className="trick-btn-zh">翘板 / 跳杆</span>
               </button>
               <button
                 className="ink-btn trick-btn"
@@ -394,7 +563,7 @@ export function HudOverlay({
             </div>
 
             <div className="panel-footnote">
-              💡 <b>A/D</b> 压弯泵压 · <b>W</b> 蹬板 · <b>S</b> 刹车停下自动唤出本面板 · <b>X/V</b> 空中后/前空翻（落地没转完或高速狠撞护栏会触发真实摔倒翻滚！）
+              💡 <b>E</b> 地面氮气冲刺(霸体撞碎乱石)/空中子弹时间 · <b>滑杆</b>靠近自动吸附 50-50(按<b>L</b>切横板/<b>SPACE/X/V</b>飞跃起跳) · <b>C</b> 切换4种镜头含<b>极速贴地</b> · <b>S</b> 刹停唤出本面板
             </div>
           </div>
         </div>
@@ -406,7 +575,7 @@ export function HudOverlay({
           <div className="ink-card challenge-modal">
             <div className="rank-stamp">{challengeResult.rank}</div>
             <h2 style={{ margin: '6px 0 4px', fontSize: 24, fontWeight: 900 }}>
-              60 秒樱花海岸挑战结算
+              60 秒海岸大冒险挑战结算
             </h2>
             <div style={{ fontSize: 38, fontWeight: 900, color: '#ff5c99', marginBottom: 14 }}>
               {challengeResult.score.toLocaleString()} pts

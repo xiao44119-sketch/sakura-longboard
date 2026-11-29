@@ -54,6 +54,7 @@ export class DancerRig {
   private legR!: LimbParts;
   private armL!: LimbParts;
   private armR!: LimbParts;
+  private shieldBubble!: THREE.Mesh;
 
   // Dynamic outfit materials (swappable live from Wardrobe UI!)
   private matHoodie!: THREE.MeshToonMaterial;
@@ -363,6 +364,30 @@ export class DancerRig {
     this.legR = this.createLegLimb(soleMat);
     this.armL = this.createArmLimb(skinMat);
     this.armR = this.createArmLimb(skinMat);
+
+    // --- V3.0 Sakura Protective Shield Bubble (visible when sim.hasShield) ---
+    const shieldMat = new THREE.MeshBasicMaterial({
+      color: '#ff79c6',
+      transparent: true,
+      opacity: 0.14,
+      wireframe: false,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.shieldBubble = new THREE.Mesh(new THREE.IcosahedronGeometry(1.05, 1), shieldMat);
+    this.shieldBubble.position.set(0, 0.96, 0);
+    this.shieldBubble.visible = false;
+    const shieldWire = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(1.07, 1),
+      new THREE.MeshBasicMaterial({
+        color: '#ffd6ec',
+        wireframe: true,
+        transparent: true,
+        opacity: 0.28,
+      })
+    );
+    this.shieldBubble.add(shieldWire);
+    this.root.add(this.shieldBubble);
   }
 
   private createLegLimb(soleMat: THREE.MeshToonMaterial): LimbParts {
@@ -540,9 +565,18 @@ export class DancerRig {
 
     // Reset somersault pivot & rider frame baseline each frame
     this.somersaultPivot.position.set(0, 0.95, 0);
-    this.somersaultPivot.rotation.set(0, 0, 0);
+    this.somersaultPivot.rotation.set(0, 0, sim.wallRoll); // Banks smoothly onto 40deg left wallrides!
     this.riderFrame.position.set(0, 0, 0);
     this.riderFrame.rotation.set(0, 0, 0);
+
+    // Update Sakura Shield aura bubble
+    this.shieldBubble.visible = sim.hasShield && !sim.isBailing;
+    if (this.shieldBubble.visible) {
+      this.shieldBubble.rotation.y = this.time * 1.4;
+      this.shieldBubble.rotation.x = Math.sin(this.time * 1.1) * 0.25;
+      const pulse = 1.0 + Math.sin(this.time * 5.2) * 0.04;
+      this.shieldBubble.scale.setScalar(pulse);
+    }
 
     // === WIPEOUT / BAIL TUMBLE ANIMATION (board flies free, skater rolls & sprawls on asphalt!) ===
     if (sim.isBailing) {
@@ -669,8 +703,36 @@ export class DancerRig {
     let footRYaw = -stanceSign * 1.38;
     let torsoYaw = -stanceSign * 1.12;
 
-    // --- Coleman Glove-Down Drift Slide! ---
-    if (sim.slideBlend > 0.05 && !trick) {
+    // --- V3.0 50-50 & Boardslide Grind Rail Stances ---
+    if (sim.isGrinding && !trick) {
+      const bal = sim.grindBalance;
+      crouchExtra = 0.22;
+      torsoPitchX = -0.24;
+      torsoLeanZ = -bal * 0.34;
+      if (sim.grindStyle === 'boardslide') {
+        // 90deg perpendicular Boardslide across the rail!
+        boardYaw = stanceSign * Math.PI * 0.5;
+        riderSpinYaw = stanceSign * Math.PI * 0.46;
+        torsoYaw = -stanceSign * 0.45;
+      } else {
+        // Crisp parallel 50-50 truck lock!
+        boardYaw = 0;
+        boardRoll = bal * 0.14;
+      }
+      this.vFootL.set(0.02 * stanceSign, footYBase, -0.34);
+      this.vFootR.set(-0.02 * stanceSign, footYBase, 0.34);
+      this.vHandL.set(-0.56 * stanceSign, 1.24 + bal * 0.22, -0.28);
+      this.vHandR.set(0.56 * stanceSign, 1.24 - bal * 0.22, 0.28);
+    } else if (sim.nitroActive && !trick && sim.slideBlend < 0.1) {
+      // Blazing Nitro Downhill Aero-Tuck!
+      crouchExtra = 0.28;
+      torsoPitchX = -0.58;
+      torsoYaw = -stanceSign * 0.55;
+      this.vFootL.set(0, footYBase, -0.34);
+      this.vFootR.set(0, footYBase, 0.3);
+      this.vHandL.set(-0.22 * stanceSign, 0.78, -0.18);
+      this.vHandR.set(0.24 * stanceSign, 0.84, 0.48);
+    } else if (sim.slideBlend > 0.05 && !trick) {
       const sb = sim.slideBlend;
       const sd = sim.slideDir; // +1 right slide, -1 left slide
       crouchExtra += sb * 0.34;

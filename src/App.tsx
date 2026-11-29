@@ -49,6 +49,8 @@ export function App() {
             onTriggerTrick={(id) => engineRef.current?.triggerTrick(id)}
             onTriggerLine={() => engineRef.current?.triggerSignatureLine()}
             onTriggerBail={() => engineRef.current?.triggerBail()}
+            onActivateSkill={() => engineRef.current?.activateSkill()}
+            onWarpBiome={(biomeId) => engineRef.current?.warpToBiome(biomeId)}
             onManualHold={(active) => engineRef.current?.setTouchManual(active)}
             onSlideHold={(active) => engineRef.current?.setTouchSlide(active)}
             onResume={() => engineRef.current?.resumeFromPause()}

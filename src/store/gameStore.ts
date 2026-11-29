@@ -117,7 +117,7 @@ export const useGameStore = create<GameUIState>((set) => ({
   toggleBgm: () => set((s) => ({ bgmEnabled: !s.bgmEnabled })),
   cycleCameraMode: () =>
     set((s) => {
-      const order: CameraMode[] = ['chase', 'side', 'low'];
+      const order: CameraMode[] = ['chase', 'side', 'low', 'extreme'];
       const next = order[(order.indexOf(s.cameraMode) + 1) % order.length];
       return { cameraMode: next };
     }),

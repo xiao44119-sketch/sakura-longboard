@@ -134,25 +134,31 @@ export class SkateAudio {
     speedMs: number,
     carveIntensity: number,
     airborne: boolean,
-    isSliding = false
+    isSliding = false,
+    isGrinding = false
   ): void {
     if (!this.ctx || !this.wheelGain || !this.wheelFilter || !this.windGain || !this.windFilter) return;
     const now = this.ctx.currentTime;
 
     const rollVol = airborne
       ? 0.0
+      : isGrinding
+      ? 0.38
       : isSliding
       ? Math.min(0.42, 0.28 + speedMs * 0.008)
       : Math.min(0.28, (speedMs / 18) * 0.22 + carveIntensity * 0.14);
-    const rollFreq = isSliding
+    const rollFreq = isGrinding
+      ? 2350 + speedMs * 48 // crisp metallic 50-50 rail grind ring!
+      : isSliding
       ? 920 + speedMs * 42 // gritty Coleman urethane slide hiss!
       : 200 + speedMs * 24 + carveIntensity * 340;
+    this.wheelFilter.Q.setTargetAtTime(isGrinding ? 4.8 : 1.4, now, 0.04);
     this.wheelGain.gain.setTargetAtTime(rollVol, now, 0.05);
     this.wheelFilter.frequency.setTargetAtTime(rollFreq, now, 0.05);
 
-    const breezeVol = 0.045 + Math.min(0.14, (speedMs / 20) * 0.1) + carveIntensity * 0.05;
+    const breezeVol = 0.045 + Math.min(0.18, (speedMs / 22) * 0.12) + carveIntensity * 0.05;
     this.windGain.gain.setTargetAtTime(breezeVol, now, 0.12);
-    this.windFilter.frequency.setTargetAtTime(420 + speedMs * 35, now, 0.12);
+    this.windFilter.frequency.setTargetAtTime(420 + speedMs * 42, now, 0.12);
   }
 
   /**
@@ -422,6 +428,94 @@ export class SkateAudio {
       g.connect(this.sfxGain!);
       osc.start(t);
       osc.stop(t + 0.09);
+    });
+  }
+
+  public playNitroBoost(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(860, now + 0.38);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1800, now);
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.48);
+  }
+
+  public playBulletTime(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(110, now + 0.42);
+    g.gain.setValueAtTime(0.28, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.48);
+  }
+
+  public playTurboPad(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [440, 660, 880].forEach((f, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const g = this.ctx!.createGain();
+      const t = now + idx * 0.04;
+      osc.type = 'triangle';
+      osc.frequency.value = f;
+      g.gain.setValueAtTime(0.16, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.24);
+    });
+  }
+
+  public playBoulderSmash(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(155, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + 0.24);
+    g.gain.setValueAtTime(0.38, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  }
+
+  public playPowerup(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [587.33, 880, 1174.66].forEach((f, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const g = this.ctx!.createGain();
+      const t = now + idx * 0.045;
+      osc.type = 'sine';
+      osc.frequency.value = f;
+      g.gain.setValueAtTime(0.18, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.28);
     });
   }
 

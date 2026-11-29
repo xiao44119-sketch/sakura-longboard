@@ -5,9 +5,11 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { hudBridge } from './hudBridge';
 import {
+  BIOME_DEFS,
   DECK_PRESETS,
   OUTFIT_PRESETS,
   TRICK_DEFS,
+  type BiomeId,
   type CameraMode,
   type GameMode,
   type InputState,
@@ -35,6 +37,8 @@ export interface DirectorHandle {
   setInput: (partial: Partial<InputState>) => void;
   triggerTrick: (trickId: TrickId) => void;
   triggerLine: () => void;
+  activateSkill: () => void;
+  warpToBiome: (biomeId: BiomeId) => void;
   setOutfit: (id: string) => void;
   setDeck: (id: string) => void;
   setUiMode: (mode: 'clean' | 'hud' | 'title') => void;
@@ -53,12 +57,11 @@ declare global {
 }
 
 /**
- * V2 Pure TypeScript 3D Longboard Dancing Engine:
- * - Selective HDR Cinema Bloom Post-Processing (EffectComposer + UnrealBloomPass, switchable cinema/lite)
- * - 12 Longboard Dancing & Freestyle Tricks + Fakie/Switch Auto-Mirroring + Signature "一条线" Line Detection
- * - Coleman Glove-Down Drift Slide (Shift) + Sparks
- * - 3D Coastal Launch Ramps + Parabolic Big Air + S-Curve Glowing Sakura Petal Collection Lines
- * - Free Cruise & 60s Flow Time-Attack Challenge with S+/S/A/B Ranking
+ * V3.0 Grand Coastal Odyssey Pure TypeScript 3D Longboard Engine:
+ * - 4 Seamless Cycling Biomes (Sakura / Sunset Beach / Red Canyon / Alpine Snow) + Instant Warp
+ * - 50-50 & Boardslide Grind Rails, Mega Kickers, 40deg Banked Wallrides, Turbo Pads, Boulders/Sand/Ice
+ * - Flow Nitro Boost (E on ground) + Air Bullet-Time Focus (E in mid-air) + Shield / Magnet / Nitro Canister
+ * - Selective HDR Cinema Bloom Post-Processing + 14 Dancing/Freestyle/Flip Tricks + Wipeouts
  */
 export class SakuraLongboardEngine {
   private readonly container: HTMLElement;
@@ -66,6 +69,7 @@ export class SakuraLongboardEngine {
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
   private readonly scene: THREE.Scene;
+  private readonly sceneFog: THREE.Fog;
   private readonly sunLight: THREE.DirectionalLight;
 
   private readonly beatClock: BeatClock;
@@ -115,7 +119,8 @@ export class SakuraLongboardEngine {
 
     const initStore = useGameStore.getState();
     this.qualityMode = initStore.qualityMode;
-    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768 && !this.isDirector;
+    const isMobile =
+      typeof window !== 'undefined' && window.innerWidth <= 768 && !this.isDirector;
 
     // 1. WebGL2 Renderer
     this.renderer = new THREE.WebGLRenderer({
@@ -132,9 +137,10 @@ export class SakuraLongboardEngine {
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
-    // 2. Scene & Coastal Pastel Haze
+    // 2. Scene & Dynamic Biome Fog
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog('#f4dfec', 95, 340);
+    this.sceneFog = new THREE.Fog('#f4dfec', 95, 340);
+    this.scene.fog = this.sceneFog;
 
     // 3. World & Lighting
     this.world = new SakuraCoastWorld();
@@ -163,7 +169,7 @@ export class SakuraLongboardEngine {
     this.audio = new SkateAudio();
     this.beatClock.setOnBeat((idx) => this.audio.onBeat(idx));
 
-    // 5. Kinematic Longboard Simulation (Ramps, Coleman Slide, Petal Lines)
+    // 5. V3.0 Kinematic Longboard Simulation
     this.sim = new LongboardSim({
       onPumpBoost: (strength) => {
         this.audio.playPumpSwoosh(strength);
@@ -171,6 +177,20 @@ export class SakuraLongboardEngine {
       },
       onPushKick: () => {
         this.world.burstPetals(this.sim.worldPos, 8);
+      },
+      onBiomeChange: (biomeId) => {
+        const def = BIOME_DEFS[biomeId];
+        if (useGameStore.getState().started) {
+          useGameStore.getState().pushCallout({
+            title: def.id.toUpperCase(),
+            zhName: `${def.badge} · 地形切换`,
+            points: 0,
+            rating: 'NONE',
+            isSwitch: this.flow.isSwitch,
+            isSpecialBanner: true,
+            color: def.accent,
+          });
+        }
       },
       onSlideStart: () => {
         this.flow.addExternalBonus(180, '科尔曼漂移', false);
@@ -186,25 +206,175 @@ export class SakuraLongboardEngine {
           });
         }
       },
-      onRampLaunch: () => {
-        this.audio.playRampLaunch();
-        this.world.burstPetals(this.sim.worldPos, 35);
-        this.flow.addExternalBonus(250, '海滨大飞跃', true);
+      onGrindStart: (style) => {
+        this.audio.playPumpSwoosh(1.0);
+        this.world.burstPetals(this.sim.worldPos, 28);
+        this.flow.addExternalBonus(260, style === 'boardslide' ? '横板滑杆' : '50-50 滑杆', true);
         if (useGameStore.getState().started) {
           useGameStore.getState().pushCallout({
-            title: 'COASTAL BIG AIR!',
-            zhName: '🌊 跳台飞跃 · 空中可接手抓板/小鲤鱼!',
-            points: 250,
+            title: style === 'boardslide' ? 'BOARDSLIDE!' : '50-50 GRIND!',
+            zhName: style === 'boardslide' ? '⚡ 横板滑杆 (L切换)' : '⚡ 50-50 滑杆 (L切横板)',
+            points: 260,
             rating: 'PERFECT',
             isSwitch: this.flow.isSwitch,
             isSpecialBanner: true,
-            color: '#38bdf8',
+            color: '#38f2ff',
+          });
+        }
+      },
+      onGrindStyleToggle: (style) => {
+        this.audio.playPumpSwoosh(0.8);
+        this.flow.addExternalBonus(160, style === 'boardslide' ? '横板滑杆' : '50-50', false);
+        if (useGameStore.getState().started) {
+          useGameStore.getState().pushCallout({
+            title: style === 'boardslide' ? 'BOARDSLIDE' : '50-50',
+            zhName: style === 'boardslide' ? '⚡ 切横板 Boardslide' : '⚡ 切双桥 50-50',
+            points: 160,
+            rating: 'SMOOTH',
+            isSwitch: this.flow.isSwitch,
+            color: '#38f2ff',
+          });
+        }
+      },
+      onGrindEnd: (dur, popped) => {
+        if (popped && dur > 0.35) {
+          this.audio.playRampLaunch();
+          this.flow.addExternalBonus(180, '杆尾飞跃', false);
+        }
+      },
+      onWallCarveStart: () => {
+        this.audio.playPumpSwoosh(0.95);
+        this.flow.addExternalBonus(220, '大弯墙滑行', true);
+        if (useGameStore.getState().started) {
+          useGameStore.getState().pushCallout({
+            title: 'WALL CARVE!',
+            zhName: '🧱 40° 弯墙贴壁极速过弯',
+            points: 220,
+            rating: 'SMOOTH',
+            isSwitch: this.flow.isSwitch,
+            isSpecialBanner: true,
+            color: '#ff6ba9',
+          });
+        }
+      },
+      onTurboPad: () => {
+        this.audio.playTurboPad();
+        this.cam.triggerShake(0.16);
+        this.world.burstPetals(this.sim.worldPos, 30);
+        this.flow.addExternalBonus(200, '能量加速带', false);
+        if (useGameStore.getState().started) {
+          useGameStore.getState().pushCallout({
+            title: 'TURBO PAD!',
+            zhName: '⚡ 加速带弹射 +24% 氮气',
+            points: 200,
+            rating: 'PERFECT',
+            isSwitch: this.flow.isSwitch,
+            color: '#22d3ee',
+          });
+        }
+      },
+      onBoulderSmash: (boulderPos, shieldUsed) => {
+        this.audio.playBoulderSmash();
+        this.cam.triggerShake(0.32);
+        this.world.burstBoulderDebris(boulderPos, 34);
+        this.flow.addExternalBonus(320, shieldUsed ? '护盾碎石' : '氮气碎石', true);
+        if (useGameStore.getState().started) {
+          useGameStore.getState().pushCallout({
+            title: shieldUsed ? 'SHIELD SAVE!' : 'BOULDER SMASH!',
+            zhName: shieldUsed ? '🛡️ 护盾格挡撞碎乱石!' : '💥 氮气霸体撞碎乱石!',
+            points: 320,
+            rating: 'PERFECT',
+            isSwitch: this.flow.isSwitch,
+            isSpecialBanner: true,
+            color: shieldUsed ? '#ff79c6' : '#fb923c',
+          });
+        }
+      },
+      onPowerupCollect: (kind) => {
+        this.audio.playPowerup();
+        this.world.burstPetals(this.sim.worldPos, 36);
+        const label =
+          kind === 'shield'
+            ? '🛡️ 樱花护盾 (抵挡1次撞击)'
+            : kind === 'magnet'
+            ? '🧲 8秒樱花磁铁生效'
+            : '⚡ 氮气瞬间满槽 (按E喷射)';
+        const col = kind === 'shield' ? '#ff79c6' : kind === 'magnet' ? '#ffd166' : '#22f2ff';
+        this.flow.addExternalBonus(150, undefined, false);
+        if (useGameStore.getState().started) {
+          useGameStore.getState().pushCallout({
+            title: kind.toUpperCase(),
+            zhName: label,
+            points: 150,
+            rating: 'PERFECT',
+            isSwitch: this.flow.isSwitch,
+            color: col,
+          });
+        }
+      },
+      onNitroStart: () => {
+        this.audio.playNitroBoost();
+        this.cam.triggerShake(0.24);
+        this.world.burstPetals(this.sim.worldPos, 38);
+        if (useGameStore.getState().started) {
+          useGameStore.getState().pushCallout({
+            title: 'NITRO BOOST!',
+            zhName: '🔥 氮气喷射 · 霸体碎石!',
+            points: 120,
+            rating: 'PERFECT',
+            isSwitch: this.flow.isSwitch,
+            isSpecialBanner: true,
+            color: '#22f2ff',
+          });
+        }
+      },
+      onBulletTimeStart: () => {
+        this.audio.playBulletTime();
+        if (useGameStore.getState().started) {
+          useGameStore.getState().pushCallout({
+            title: 'BULLET TIME',
+            zhName: '⏱️ 空中子弹时间 · 慢镜连招',
+            points: 100,
+            rating: 'PERFECT',
+            isSwitch: this.flow.isSwitch,
+            color: '#c084fc',
+          });
+        }
+      },
+      onRampLaunch: (_velY, isMega) => {
+        this.audio.playRampLaunch();
+        this.world.burstPetals(this.sim.worldPos, isMega ? 52 : 35);
+        this.flow.addExternalBonus(isMega ? 380 : 250, isMega ? '巨坡大飞跃' : '跳台飞跃', true);
+        if (useGameStore.getState().started) {
+          useGameStore.getState().pushCallout({
+            title: isMega ? 'MEGA AIR!' : 'BIG AIR!',
+            zhName: isMega ? '🚀 巨型冲坡飞跃 · E子弹时间!' : '🌊 跳台飞跃 · 空中可接空翻!',
+            points: isMega ? 380 : 250,
+            rating: 'PERFECT',
+            isSwitch: this.flow.isSwitch,
+            isSpecialBanner: true,
+            color: isMega ? '#22f2ff' : '#38bdf8',
           });
         }
       },
       onRampLand: (impact) => {
         if (this.flow.isMidFlip()) {
-          // Landed upside-down / mid-somersault -> authentic WIPEOUT!
+          if (this.sim.hasShield) {
+            this.sim.hasShield = false;
+            this.audio.playPowerup();
+            this.rig.triggerLandingSquash(1.5);
+            if (useGameStore.getState().started) {
+              useGameStore.getState().pushCallout({
+                title: 'SHIELD SAVE',
+                zhName: '🛡️ 护盾稳住空翻落地!',
+                points: 200,
+                rating: 'SMOOTH',
+                isSwitch: this.flow.isSwitch,
+                color: '#ff79c6',
+              });
+            }
+            return;
+          }
           this.sim.triggerBail('空翻未回正扑街', Math.sign(this.sim.lean || 1));
           return;
         }
@@ -242,7 +412,7 @@ export class SakuraLongboardEngine {
           if (useGameStore.getState().started) {
             useGameStore.getState().pushCallout({
               title: 'SAKURA LINE CLEAR!',
-              zhName: '🌸 樱花压弯线全收 · 加速脉冲',
+              zhName: '🌸 樱花压弯线全收 · 加速充能',
               points: 450,
               rating: 'PERFECT',
               isSwitch: this.flow.isSwitch,
@@ -256,10 +426,11 @@ export class SakuraLongboardEngine {
       },
     });
 
-    // 6. Flow State Machine (12 Tricks + Fakie + 一条线 Detection)
+    // 6. Flow State Machine
     this.flow = new FlowStateMachine(this.beatClock, {
       onTrickStart: (trickId, points, rating, isSwitch, isAirBonus, mult, chain) => {
         const def = TRICK_DEFS[trickId];
+        this.sim.addNitro(def.category === 'freestyle' ? 12 : 8.5);
         this.audio.playTrickTrigger(trickId, rating, mult);
         this.world.burstPetals(this.sim.worldPos, def.category === 'freestyle' ? 44 : 24);
         if (useGameStore.getState().started) {
@@ -287,6 +458,7 @@ export class SakuraLongboardEngine {
         }
       },
       onLineBonus: (title, zhName, bonusPoints, color) => {
+        this.sim.addNitro(28);
         this.audio.playLineBonus();
         this.world.burstPetals(this.sim.worldPos, 65);
         if (useGameStore.getState().started) {
@@ -323,15 +495,10 @@ export class SakuraLongboardEngine {
     this.cam.mode = initStore.started ? initStore.cameraMode : 'side';
     this.directorCam = new DirectorCamera();
 
-    // 9. Selective HDR Cinema Bloom Post-Processing Pipeline (Shopify-inspired highlight glow!)
+    // 9. Selective HDR Cinema Bloom Post-Processing Pipeline
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.cam.camera));
-    this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(w, h),
-      0.17, // crisp selective anime sunlit glow (never washes out pastel sky or Enoshima!)
-      0.42, // tight glow radius
-      0.95  // ultra-selective threshold -> ONLY sparks, glowing orb cores & pure sun glints bloom!
-    );
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.17, 0.42, 0.95);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
 
@@ -391,6 +558,8 @@ export class SakuraLongboardEngine {
       },
       triggerTrick: (trickId: TrickId) => this.flow.requestTrick(trickId, this.sim.isRampAir),
       triggerLine: () => this.flow.triggerSignatureLine(),
+      activateSkill: () => this.sim.activateSkill(),
+      warpToBiome: (biomeId: BiomeId) => this.warpToBiome(biomeId),
       setOutfit: (id: string) => useGameStore.getState().setOutfitId(id),
       setDeck: (id: string) => useGameStore.getState().setDeckId(id),
       setUiMode: (mode: 'clean' | 'hud' | 'title') => {
@@ -436,22 +605,51 @@ export class SakuraLongboardEngine {
     hudBridge.gameMode = activeMode;
   }
 
+  public warpToBiome(biomeId: BiomeId): void {
+    this.audio.unlock();
+    const store = useGameStore.getState();
+    if (!store.started) store.setStarted(true);
+    if (store.panelOpen) store.setPanelOpen(false);
+    this.sim.warpToBiome(biomeId);
+    this.cam.reset();
+    this.world.resetTrails(this.sim.worldPos);
+  }
+
+  public activateSkill(): void {
+    this.audio.unlock();
+    const store = useGameStore.getState();
+    if (!store.started) store.setStarted(true);
+    if (store.panelOpen) store.setPanelOpen(false);
+    if (this.sim.isStopped) this.sim.resumeFromStop();
+    this.sim.activateSkill();
+  }
+
   public triggerTrick(trickId: TrickId): void {
     this.audio.unlock();
     const store = useGameStore.getState();
-    if (!store.started) {
-      store.setStarted(true);
-    }
-    if (this.sim.isStopped) {
-      this.sim.resumeFromStop();
-    }
-    if (store.panelOpen) {
-      store.setPanelOpen(false);
-    }
+    if (!store.started) store.setStarted(true);
+    if (this.sim.isStopped) this.sim.resumeFromStop();
+    if (store.panelOpen) store.setPanelOpen(false);
     if (this.sim.isBailing) return;
 
-    // Attempting a flatland flip while way too slow triggers a funny under-rotated wipeout!
-    if ((trickId === 'frontflip' || trickId === 'backflip') && !this.sim.isRampAir && this.sim.speed < 6.8) {
+    // Pop off rail straight into aerial flips/grabs!
+    if (this.sim.isGrinding) {
+      if (trickId === 'pivot_180') {
+        this.sim.toggleGrindStyle();
+        return;
+      }
+      if (TRICK_DEFS[trickId].airFriendly) {
+        this.sim.popOffRail(7.2);
+      } else {
+        return;
+      }
+    }
+
+    if (
+      (trickId === 'frontflip' || trickId === 'backflip') &&
+      !this.sim.isRampAir &&
+      this.sim.speed < 6.8
+    ) {
       this.sim.triggerBail('速度太慢空翻扑街', 1);
       return;
     }
@@ -477,9 +675,7 @@ export class SakuraLongboardEngine {
   public triggerSignatureLine(): void {
     this.audio.unlock();
     const store = useGameStore.getState();
-    if (!store.started) {
-      store.setStarted(true);
-    }
+    if (!store.started) store.setStarted(true);
     if (this.sim.isStopped) this.sim.resumeFromStop();
     if (store.panelOpen) store.setPanelOpen(false);
     if (this.sim.isBailing) return;
@@ -553,13 +749,11 @@ export class SakuraLongboardEngine {
     this.keys.add(code);
     if (e.repeat) return;
 
-    // Hotkey-triggered Trick & Controls Panel (Tab / Escape)
     if (code === 'Tab' || code === 'Escape') {
       store.togglePanelOpen();
       return;
     }
 
-    // Quick recover from wipeout on Space or W
     if (this.sim.isBailing) {
       if (code === 'Space' || code === 'KeyW') {
         this.sim.recoverFromBail();
@@ -567,7 +761,6 @@ export class SakuraLongboardEngine {
       return;
     }
 
-    // Pressing movement keys while stopped/panel open resumes skating seamlessly
     if (
       store.panelOpen &&
       (code === 'KeyW' || code === 'ArrowUp' || code === 'KeyA' || code === 'KeyD')
@@ -576,9 +769,16 @@ export class SakuraLongboardEngine {
       if (this.sim.isStopped) this.sim.resumeFromStop();
     }
 
-    const air = this.sim.isRampAir;
+    // Space pops cleanly off a 50-50 Grind Rail!
+    if (code === 'Space' && this.sim.isGrinding) {
+      this.sim.popOffRail(6.8);
+      return;
+    }
+
     switch (code) {
-      // Dancing 走板舞步
+      case 'KeyE':
+        this.activateSkill();
+        break;
       case 'KeyJ':
       case 'Digit1':
         this.triggerTrick('cross_step');
@@ -597,14 +797,13 @@ export class SakuraLongboardEngine {
         break;
       case 'KeyL':
       case 'Digit3':
-        this.triggerTrick('pivot_180');
+        if (this.sim.isGrinding) this.sim.toggleGrindStyle();
+        else this.triggerTrick('pivot_180');
         break;
       case 'KeyU':
       case 'Digit4':
         this.triggerTrick('pirouette');
         break;
-
-      // Freestyle 长板平花 + 空中前/后空翻
       case 'KeyB':
       case 'Digit9':
         this.triggerTrick('bigspin');
@@ -637,12 +836,9 @@ export class SakuraLongboardEngine {
       case 'KeyZ':
         this.triggerBail();
         break;
-
-      // One-Key Signature Dancing Line!
       case 'KeyQ':
         this.triggerSignatureLine();
         break;
-
       case 'KeyC':
         store.cycleCameraMode();
         break;
@@ -653,7 +849,6 @@ export class SakuraLongboardEngine {
         store.toggleMuted();
         break;
     }
-    void air;
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
@@ -705,13 +900,24 @@ export class SakuraLongboardEngine {
   }
 
   private stepSimulation(realDt: number, useDirectorCam: boolean): void {
-    const simDt = realDt * this.timeScale;
+    this.sim.tickRealTimers(realDt);
+    const effectiveScale = this.isDirector
+      ? this.timeScale
+      : this.sim.bulletTimeActive
+      ? 0.42
+      : 1.0;
+    const simDt = realDt * effectiveScale;
     this.beatClock.update(realDt);
 
     const store = useGameStore.getState();
 
     // 60s Flow Challenge countdown
-    if (!this.isDirector && store.started && store.gameMode === 'challenge' && !this.challengeFinished) {
+    if (
+      !this.isDirector &&
+      store.started &&
+      store.gameMode === 'challenge' &&
+      !this.challengeFinished
+    ) {
       this.challengeTimeLeft = Math.max(0, this.challengeTimeLeft - realDt);
       if (this.challengeTimeLeft <= 0) {
         this.challengeFinished = true;
@@ -735,11 +941,17 @@ export class SakuraLongboardEngine {
       this.input.manual && !this.sim.isBailing && !this.sim.isStopped,
       this.sim.carveIntensity,
       this.sim.isSliding,
-      this.sim.isRampAir
+      this.sim.isRampAir,
+      this.sim.isGrinding,
+      this.sim.isWallCarving
     );
 
-    // Over-holding Nose Manual nonstop past 5.6s causes an authentic balance wipeout!
-    if (!this.isDirector && flowPose.manualActive && flowPose.manualTime > 5.6 && !this.sim.isBailing) {
+    if (
+      !this.isDirector &&
+      flowPose.manualActive &&
+      flowPose.manualTime > 5.6 &&
+      !this.sim.isBailing
+    ) {
       this.sim.triggerBail('翘板过久失衡扑街', Math.sign(this.sim.lean || 1));
     }
 
@@ -779,7 +991,13 @@ export class SakuraLongboardEngine {
       this.sim.carveIntensity,
       flowPose.comboMultiplier,
       this.sim.collectedOrbIds,
+      this.sim.smashedBoulderIds,
+      this.sim.collectedPowerupIds,
+      this.sim.biome,
+      this.sceneFog,
       this.sim.isSliding,
+      this.sim.isGrinding,
+      this.sim.nitroActive,
       this.sim.worldForward
     );
 
@@ -787,22 +1005,43 @@ export class SakuraLongboardEngine {
       this.audio.updateContinuous(
         this.sim.speed,
         this.sim.carveIntensity,
-        flowPose.isAirborne || this.sim.isBailing,
-        this.sim.isSliding
+        (flowPose.isAirborne || this.sim.isBailing) && !this.sim.isGrinding,
+        this.sim.isSliding,
+        this.sim.isGrinding
       );
     }
 
+    const speedKmh = this.sim.speed * 3.6;
+    const speedLineTarget = this.sim.nitroActive
+      ? 0.95
+      : this.cam.mode === 'extreme'
+      ? THREE.MathUtils.clamp((speedKmh - 50) / 36, 0, 0.85)
+      : THREE.MathUtils.clamp((speedKmh - 65) / 30, 0, 0.72);
+    hudBridge.speedLineIntensity +=
+      (speedLineTarget - hudBridge.speedLineIntensity) * Math.min(1, realDt * 7.5);
+
     hudBridge.speedMs = this.sim.speed;
-    hudBridge.speedKmh = this.sim.speed * 3.6;
+    hudBridge.speedKmh = speedKmh;
     hudBridge.distanceM = this.sim.s;
     hudBridge.leanNorm = this.sim.lean;
     hudBridge.deckFlex = this.sim.deckFlex;
+    hudBridge.biomeId = this.sim.biome.primaryId;
     hudBridge.isSwitch = flowPose.isSwitch;
     hudBridge.isSliding = this.sim.isSliding;
     hudBridge.isRampAir = this.sim.isRampAir;
+    hudBridge.isGrinding = this.sim.isGrinding;
+    hudBridge.grindStyle = this.sim.grindStyle;
+    hudBridge.isWallCarving = this.sim.isWallCarving;
+    hudBridge.onSand = this.sim.onSand;
+    hudBridge.onIce = this.sim.onIce;
     hudBridge.isBailing = this.sim.isBailing;
     hudBridge.isStopped = this.sim.isStopped;
     hudBridge.airHeight = this.sim.airHeight;
+    hudBridge.nitroEnergy = this.sim.nitroEnergy;
+    hudBridge.nitroActive = this.sim.nitroActive;
+    hudBridge.bulletTimeActive = this.sim.bulletTimeActive;
+    hudBridge.hasShield = this.sim.hasShield;
+    hudBridge.magnetLeft = this.sim.magnetTimer;
     hudBridge.activeTrick = flowPose.activeTrick;
     hudBridge.trickProgress = flowPose.trickProgress;
     hudBridge.comboScore = flowPose.comboScore;

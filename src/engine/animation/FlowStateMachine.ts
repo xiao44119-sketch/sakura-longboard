@@ -61,6 +61,8 @@ export class FlowStateMachine {
   public manualTime = 0;
   private manualScoreAccum = 0;
   private slideScoreAccum = 0;
+  private grindScoreAccum = 0;
+  private wallScoreAccum = 0;
 
   private bufferedTrick: TrickId | null = null;
   private autoQueue: TrickId[] = [];
@@ -98,6 +100,8 @@ export class FlowStateMachine {
     this.manualTime = 0;
     this.manualScoreAccum = 0;
     this.slideScoreAccum = 0;
+    this.grindScoreAccum = 0;
+    this.wallScoreAccum = 0;
     this.bufferedTrick = null;
     this.autoQueue = [];
     this.comboScore = 0;
@@ -289,9 +293,11 @@ export class FlowStateMachine {
     manualHeld: boolean,
     carveIntensity: number,
     isSliding = false,
-    isRampAir = false
+    isRampAir = false,
+    isGrinding = false,
+    isWallCarving = false
   ): FlowPoseState {
-    // Coleman Slide feeds live Flow combo!
+    // Coleman Slide, 50-50 Rail Grind, and Banked Wallride feed live Flow combo continuously!
     if (isSliding) {
       this.comboTimer = Math.max(this.comboTimer, COMBO_WINDOW_SEC * 0.9);
       this.slideScoreAccum += dt * 190;
@@ -300,9 +306,27 @@ export class FlowStateMachine {
         this.slideScoreAccum -= Math.floor(this.slideScoreAccum);
       }
     }
+    if (isGrinding) {
+      this.comboTimer = Math.max(this.comboTimer, COMBO_WINDOW_SEC);
+      this.grindScoreAccum += dt * 260;
+      if (this.grindScoreAccum >= 25) {
+        const add = Math.floor(this.grindScoreAccum);
+        this.comboScore += add;
+        this.grindScoreAccum -= add;
+      }
+    }
+    if (isWallCarving) {
+      this.comboTimer = Math.max(this.comboTimer, COMBO_WINDOW_SEC * 0.92);
+      this.wallScoreAccum += dt * 170;
+      if (this.wallScoreAccum >= 25) {
+        const add = Math.floor(this.wallScoreAccum);
+        this.comboScore += add;
+        this.wallScoreAccum -= add;
+      }
+    }
 
-    // Holdable Nose Manual
-    if (!this.activeTrick && manualHeld && !isSliding && !isRampAir) {
+    // Holdable Nose Manual (disabled while grinding/sliding/airborne)
+    if (!this.activeTrick && manualHeld && !isSliding && !isRampAir && !isGrinding) {
       this.activeTrick = 'manual';
       this.trickElapsed = 0;
       this.trickDuration = 1.0;
@@ -396,7 +420,7 @@ export class FlowStateMachine {
     this.stanceBlend += (targetStance - this.stanceBlend) * Math.min(1, dt * 11);
 
     // Combo banking timer
-    if (this.comboTimer > 0 && !this.activeTrick && !isSliding && !isRampAir) {
+    if (this.comboTimer > 0 && !this.activeTrick && !isSliding && !isRampAir && !isGrinding && !isWallCarving) {
       const decayScale = carveIntensity > 0.55 ? 0.65 : 1.0;
       this.comboTimer = Math.max(0, this.comboTimer - dt * decayScale);
       if (this.comboTimer === 0 && this.comboScore > 0) {
