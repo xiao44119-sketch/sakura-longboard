@@ -48,8 +48,10 @@ export function App() {
           <HudOverlay
             onTriggerTrick={(id) => engineRef.current?.triggerTrick(id)}
             onTriggerLine={() => engineRef.current?.triggerSignatureLine()}
+            onTriggerBail={() => engineRef.current?.triggerBail()}
             onManualHold={(active) => engineRef.current?.setTouchManual(active)}
             onSlideHold={(active) => engineRef.current?.setTouchSlide(active)}
+            onResume={() => engineRef.current?.resumeFromPause()}
             onReset={() => engineRef.current?.startNewRun()}
           />
         ))}

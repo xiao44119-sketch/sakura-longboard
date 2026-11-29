@@ -13,6 +13,8 @@ export type TrickId =
   | 'finger_flip'
   | 'tiger_claw'
   | 'ghostride_kickflip'
+  | 'frontflip'
+  | 'backflip'
   | 'manual';
 
 export type BeatRating = 'PERFECT' | 'SMOOTH' | 'NONE';
@@ -177,6 +179,30 @@ export const TRICK_DEFS: Record<TrickId, TrickDef> = {
     flipsStance: false,
     color: '#10b981',
   },
+  frontflip: {
+    id: 'frontflip',
+    category: 'freestyle',
+    name: 'FRONTFLIP',
+    zhName: '前空翻',
+    keyLabel: 'V',
+    duration: 1.12,
+    baseScore: 680,
+    flipsStance: false,
+    airFriendly: true,
+    color: '#ec4899',
+  },
+  backflip: {
+    id: 'backflip',
+    category: 'freestyle',
+    name: 'BACKFLIP',
+    zhName: '后空翻',
+    keyLabel: 'X',
+    duration: 1.16,
+    baseScore: 720,
+    flipsStance: false,
+    airFriendly: true,
+    color: '#8b5cf6',
+  },
 
   // === ⚖️ Balance Bridge ===
   manual: {
@@ -209,6 +235,8 @@ export const FREESTYLE_TRICKS: TrickId[] = [
   'finger_flip',
   'tiger_claw',
   'ghostride_kickflip',
+  'frontflip',
+  'backflip',
 ];
 
 export const TRICK_ORDER: TrickId[] = [

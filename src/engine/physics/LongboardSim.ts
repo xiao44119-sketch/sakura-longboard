@@ -10,6 +10,9 @@ export interface SimCallbacks {
   onRampLaunch?: (launchVelY: number) => void;
   onRampLand?: (impactSpeed: number) => void;
   onSlideStart?: () => void;
+  onBail?: (reason: string) => void;
+  onBailRecover?: () => void;
+  onStopChange?: (stopped: boolean) => void;
   onPetalCollect?: (orb: PetalOrb, lineCompleted: boolean) => void;
 }
 
@@ -56,11 +59,21 @@ export class LongboardSim {
   private carveHoldTime = 0;
   private pumpCooldown = 0;
 
-  // Pushing / braking state
+  // Pushing / braking / full stop state
   public isPushing = false;
   public pushPhase = 0;
   public isBraking = false;
+  public isStopped = false;
   public carveIntensity = 0;
+
+  // Wipeout / Bail physics state (board separates & tumbles on asphalt while skater rolls!)
+  public isBailing = false;
+  public bailElapsed = 0;
+  public readonly bailDuration = 1.65;
+  public bailDir = 1;
+  public readonly bailBoardOffset = new THREE.Vector3();
+  public readonly bailBoardVel = new THREE.Vector3();
+  public readonly bailBoardRot = new THREE.Vector3();
 
   // Collected sakura petal orbs (by orb.id)
   public readonly collectedOrbIds = new Set<number>();
@@ -99,6 +112,12 @@ export class LongboardSim {
     this.isPushing = false;
     this.pushPhase = 0;
     this.isBraking = false;
+    this.isStopped = false;
+    this.isBailing = false;
+    this.bailElapsed = 0;
+    this.bailBoardOffset.set(0, 0, 0);
+    this.bailBoardVel.set(0, 0, 0);
+    this.bailBoardRot.set(0, 0, 0);
     this.isSliding = false;
     this.slideBlend = 0;
     this.slideAngle = 0;
@@ -119,6 +138,51 @@ export class LongboardSim {
     this.deckFlexVel += amount;
   }
 
+  /**
+   * Triggers a stylized Wipeout / Bail: rider tumbles on asphalt while 48" board launches & clatters ahead!
+   */
+  public triggerBail(reason = '重心失衡扑街', dir = 1): void {
+    if (this.isBailing) return;
+    this.isBailing = true;
+    this.bailElapsed = 0;
+    this.bailDir = dir >= 0 ? 1 : -1;
+    this.isSliding = false;
+    this.slideBlend = 0;
+    this.isRampAir = false;
+    this.airHeight = Math.max(0, this.airHeight);
+    this.airVelY = 0;
+    this.isStopped = false;
+
+    // Launch decoupled board spinning forward-outward from rider
+    this.bailBoardOffset.set(0, 0.14, 0);
+    this.bailBoardVel.set(this.bailDir * (1.8 + Math.random() * 1.4), 3.4, -4.2 - Math.random() * 2.2);
+    this.bailBoardRot.set(0, 0, 0);
+
+    this.callbacks.onBail?.(reason);
+  }
+
+  public recoverFromBail(): void {
+    if (!this.isBailing) return;
+    this.isBailing = false;
+    this.bailElapsed = 0;
+    this.bailBoardOffset.set(0, 0, 0);
+    this.bailBoardVel.set(0, 0, 0);
+    this.bailBoardRot.set(0, 0, 0);
+    this.headingOffset = 0;
+    this.lean = 0;
+    this.leanVel = 0;
+    this.speed = Math.max(this.speed, 9.8);
+    this.lateral = THREE.MathUtils.clamp(this.lateral, -SAFE_LATERAL_LIMIT + 0.8, SAFE_LATERAL_LIMIT - 0.8);
+    this.callbacks.onBailRecover?.();
+  }
+
+  public resumeFromStop(): void {
+    if (!this.isStopped) return;
+    this.isStopped = false;
+    this.speed = Math.max(this.speed, 9.2);
+    this.callbacks.onStopChange?.(false);
+  }
+
   public step(
     dt: number,
     input: InputState,
@@ -127,6 +191,65 @@ export class LongboardSim {
     isTrickActive = false
   ): void {
     sampleTrack(this.s, this.trackSample);
+
+    // 0A. Wipeout / Bail tumble physics (rider slides & rolls down asphalt, board bounces free!)
+    if (this.isBailing) {
+      this.bailElapsed += dt;
+      // Drop rider smoothly to ground if bailing from low air
+      if (this.airHeight > 0) {
+        this.airVelY -= 18.0 * dt;
+        this.airHeight = Math.max(0, this.airHeight + this.airVelY * dt);
+      }
+      // Asphalt tumbling friction
+      this.speed = Math.max(0, this.speed - 9.2 * dt);
+      const forwardStep = Math.cos(this.headingOffset) * this.speed * dt;
+      const arcRate = Math.hypot(
+        this.trackSample.tangent.x,
+        this.trackSample.tangent.y,
+        this.trackSample.tangent.z
+      );
+      this.s += forwardStep / Math.max(0.5, arcRate);
+
+      // Decoupled tumbling longboard bounce physics in rider-local space
+      this.bailBoardVel.y -= 15.5 * dt;
+      this.bailBoardOffset.addScaledVector(this.bailBoardVel, dt);
+      if (this.bailBoardOffset.y < 0.04) {
+        this.bailBoardOffset.y = 0.04;
+        if (this.bailBoardVel.y < -0.5) {
+          this.bailBoardVel.y = -this.bailBoardVel.y * 0.42;
+        } else {
+          this.bailBoardVel.y = 0;
+        }
+        this.bailBoardVel.x *= 1 - dt * 3.2;
+        this.bailBoardVel.z *= 1 - dt * 3.2;
+      }
+      const spinDecay = Math.max(0.15, 1 - this.bailElapsed / this.bailDuration);
+      this.bailBoardRot.x += dt * 7.5 * spinDecay;
+      this.bailBoardRot.y += dt * 9.2 * this.bailDir * spinDecay;
+      this.bailBoardRot.z += dt * 11.0 * spinDecay;
+
+      this.lean *= 1 - dt * 6;
+      this.carveIntensity = 0;
+      this.syncWorldPose();
+
+      if (this.bailElapsed >= this.bailDuration) {
+        this.recoverFromBail();
+      }
+      return;
+    }
+
+    // 0B. Full-stop idle state (braked cleanly to 0 km/h -> resumes smoothly on W/Push/Steer!)
+    if (this.isStopped) {
+      if (input.push || Math.abs(input.steer) > 0.3) {
+        this.resumeFromStop();
+      } else {
+        this.speed = 0;
+        this.lean *= 1 - dt * 8;
+        this.carveIntensity = 0;
+        this.syncWorldPose();
+        return;
+      }
+    }
 
     // 1. Coleman Slide (Shift + Steering while grounded & moving fast enough)
     const wantSlide = input.slide && !this.isRampAir && !isTrickActive && this.speed > 7.5;
@@ -213,12 +336,22 @@ export class LongboardSim {
     const brakeDecel = this.isBraking ? 9.5 : 0;
 
     this.speed += (downhillAccel - rollingDrag - airDrag - brakeDecel - slideDecel) * dt;
-    const minCruise = this.isBraking ? 3.2 : this.isSliding ? 6.5 : 8.5;
+    const minCruise = this.isBraking ? 0.0 : this.isSliding ? 6.5 : 8.5;
     this.speed = THREE.MathUtils.clamp(
       this.speed * (1 - (1 - trickSpeedDamp) * dt * 0.2),
       minCruise,
       23.5
     );
+
+    // Braking smoothly down to near-zero enters Full Stop & automatically wakes the Trick/Pause Panel!
+    if (this.isBraking && this.speed < 0.75) {
+      this.speed = 0;
+      this.isStopped = true;
+      this.isBraking = false;
+      this.callbacks.onStopChange?.(true);
+      this.syncWorldPose();
+      return;
+    }
 
     // 6. Steering & Heading Offset
     const turnScale = this.isRampAir ? 0.22 : this.isSliding ? 0.72 : 1.0;
@@ -240,10 +373,15 @@ export class LongboardSim {
     this.s += forwardStep / Math.max(0.5, arcRate);
     this.lateral += lateralStep;
 
-    // Soft coastal guardrail cushion
+    // Guardrail / Cliff edge contact: soft carve cushion at normal speed, WIPEOUT slam at high speed + steep angle!
     if (this.lateral > SAFE_LATERAL_LIMIT) {
       const over = this.lateral - SAFE_LATERAL_LIMIT;
       this.lateral = SAFE_LATERAL_LIMIT;
+      if (this.speed > 14.4 && this.headingOffset > 0.36 && !this.isRampAir) {
+        this.headingOffset = -0.15;
+        this.triggerBail('高速猛撞海岸护栏', -1);
+        return;
+      }
       if (this.headingOffset > 0.04) {
         this.headingOffset = -Math.min(0.22, this.headingOffset * 0.45);
         if (over > 0.02) this.callbacks.onGuardrailTouch?.();
@@ -251,6 +389,11 @@ export class LongboardSim {
     } else if (this.lateral < -SAFE_LATERAL_LIMIT) {
       const over = -SAFE_LATERAL_LIMIT - this.lateral;
       this.lateral = -SAFE_LATERAL_LIMIT;
+      if (this.speed > 14.4 && this.headingOffset < -0.36 && !this.isRampAir) {
+        this.headingOffset = 0.15;
+        this.triggerBail('高速刮蹭樱花崖沿', 1);
+        return;
+      }
       if (this.headingOffset < -0.04) {
         this.headingOffset = Math.min(0.22, -this.headingOffset * 0.45);
         if (over > 0.02) this.callbacks.onGuardrailTouch?.();

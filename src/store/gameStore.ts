@@ -33,6 +33,7 @@ interface GameUIState {
   started: boolean;
   hideAllUi: boolean;
   customizerOpen: boolean;
+  panelOpen: boolean; // Hotkey (Tab/Esc) or stop-triggered full trick & controls panel!
   muted: boolean;
   bgmEnabled: boolean;
   cameraMode: CameraMode;
@@ -52,6 +53,8 @@ interface GameUIState {
   setStarted: (v: boolean) => void;
   setHideAllUi: (v: boolean) => void;
   setCustomizerOpen: (v: boolean) => void;
+  setPanelOpen: (v: boolean) => void;
+  togglePanelOpen: () => void;
   toggleMuted: () => void;
   toggleBgm: () => void;
   cycleCameraMode: () => void;
@@ -88,6 +91,7 @@ export const useGameStore = create<GameUIState>((set) => ({
   started: false,
   hideAllUi: false,
   customizerOpen: false,
+  panelOpen: false,
   muted: false,
   bgmEnabled: true,
   cameraMode: 'chase',
@@ -104,9 +108,11 @@ export const useGameStore = create<GameUIState>((set) => ({
   comboChain: [],
   challengeResult: null,
 
-  setStarted: (started) => set({ started }),
+  setStarted: (started) => set({ started, panelOpen: false }),
   setHideAllUi: (hideAllUi) => set({ hideAllUi }),
   setCustomizerOpen: (customizerOpen) => set({ customizerOpen }),
+  setPanelOpen: (panelOpen) => set({ panelOpen }),
+  togglePanelOpen: () => set((s) => ({ panelOpen: !s.panelOpen })),
   toggleMuted: () => set((s) => ({ muted: !s.muted })),
   toggleBgm: () => set((s) => ({ bgmEnabled: !s.bgmEnabled })),
   cycleCameraMode: () =>

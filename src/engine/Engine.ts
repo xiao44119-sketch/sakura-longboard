@@ -203,8 +203,36 @@ export class SakuraLongboardEngine {
         }
       },
       onRampLand: (impact) => {
+        if (this.flow.isMidFlip()) {
+          // Landed upside-down / mid-somersault -> authentic WIPEOUT!
+          this.sim.triggerBail('空翻未回正扑街', Math.sign(this.sim.lean || 1));
+          return;
+        }
         this.rig.triggerLandingSquash(Math.min(2.2, impact * 0.25));
         this.world.burstPetals(this.sim.worldPos, 46);
+      },
+      onBail: (reason) => {
+        this.audio.playWipeout();
+        this.cam.triggerShake(0.42);
+        this.world.burstPetals(this.sim.worldPos, 54);
+        const lost = this.flow.cancelComboOnBail();
+        if (useGameStore.getState().started) {
+          useGameStore.getState().clearChain();
+          useGameStore.getState().pushCallout({
+            title: 'WIPEOUT!',
+            zhName: lost > 0 ? `💥 ${reason} (-${lost})` : `💥 ${reason}`,
+            points: 0,
+            rating: 'NONE',
+            isSwitch: this.flow.isSwitch,
+            isSpecialBanner: true,
+            color: '#ef4444',
+          });
+        }
+      },
+      onStopChange: (stopped) => {
+        if (!this.isDirector && useGameStore.getState().started) {
+          useGameStore.getState().setPanelOpen(stopped);
+        }
       },
       onPetalCollect: (orb, lineDone) => {
         this.audio.playPetalCollect(orb.indexInLine, lineDone);
@@ -410,17 +438,51 @@ export class SakuraLongboardEngine {
 
   public triggerTrick(trickId: TrickId): void {
     this.audio.unlock();
-    if (!useGameStore.getState().started) {
-      useGameStore.getState().setStarted(true);
+    const store = useGameStore.getState();
+    if (!store.started) {
+      store.setStarted(true);
+    }
+    if (this.sim.isStopped) {
+      this.sim.resumeFromStop();
+    }
+    if (store.panelOpen) {
+      store.setPanelOpen(false);
+    }
+    if (this.sim.isBailing) return;
+
+    // Attempting a flatland flip while way too slow triggers a funny under-rotated wipeout!
+    if ((trickId === 'frontflip' || trickId === 'backflip') && !this.sim.isRampAir && this.sim.speed < 6.8) {
+      this.sim.triggerBail('速度太慢空翻扑街', 1);
+      return;
     }
     this.flow.requestTrick(trickId, this.sim.isRampAir);
   }
 
+  public triggerBail(): void {
+    this.audio.unlock();
+    if (useGameStore.getState().panelOpen) {
+      useGameStore.getState().setPanelOpen(false);
+    }
+    if (this.sim.isStopped) this.sim.resumeFromStop();
+    this.sim.triggerBail('花式翻车扑街', Math.sign(this.sim.lean || 1));
+  }
+
+  public resumeFromPause(): void {
+    useGameStore.getState().setPanelOpen(false);
+    if (this.sim.isStopped) {
+      this.sim.resumeFromStop();
+    }
+  }
+
   public triggerSignatureLine(): void {
     this.audio.unlock();
-    if (!useGameStore.getState().started) {
-      useGameStore.getState().setStarted(true);
+    const store = useGameStore.getState();
+    if (!store.started) {
+      store.setStarted(true);
     }
+    if (this.sim.isStopped) this.sim.resumeFromStop();
+    if (store.panelOpen) store.setPanelOpen(false);
+    if (this.sim.isBailing) return;
     this.flow.triggerSignatureLine();
   }
 
@@ -479,6 +541,7 @@ export class SakuraLongboardEngine {
 
     if (
       code === 'Space' ||
+      code === 'Tab' ||
       code === 'ArrowUp' ||
       code === 'ArrowDown' ||
       code === 'ArrowLeft' ||
@@ -490,62 +553,94 @@ export class SakuraLongboardEngine {
     this.keys.add(code);
     if (e.repeat) return;
 
+    // Hotkey-triggered Trick & Controls Panel (Tab / Escape)
+    if (code === 'Tab' || code === 'Escape') {
+      store.togglePanelOpen();
+      return;
+    }
+
+    // Quick recover from wipeout on Space or W
+    if (this.sim.isBailing) {
+      if (code === 'Space' || code === 'KeyW') {
+        this.sim.recoverFromBail();
+      }
+      return;
+    }
+
+    // Pressing movement keys while stopped/panel open resumes skating seamlessly
+    if (
+      store.panelOpen &&
+      (code === 'KeyW' || code === 'ArrowUp' || code === 'KeyA' || code === 'KeyD')
+    ) {
+      store.setPanelOpen(false);
+      if (this.sim.isStopped) this.sim.resumeFromStop();
+    }
+
     const air = this.sim.isRampAir;
     switch (code) {
       // Dancing 走板舞步
       case 'KeyJ':
       case 'Digit1':
-        this.flow.requestTrick('cross_step', air);
+        this.triggerTrick('cross_step');
         break;
       case 'KeyH':
       case 'Digit7':
-        this.flow.requestTrick('look_back', air);
+        this.triggerTrick('look_back');
         break;
       case 'KeyK':
       case 'Digit2':
-        this.flow.requestTrick('peter_pan', air);
+        this.triggerTrick('peter_pan');
         break;
       case 'KeyN':
       case 'Digit8':
-        this.flow.requestTrick('walk_the_dog', air);
+        this.triggerTrick('walk_the_dog');
         break;
       case 'KeyL':
       case 'Digit3':
-        this.flow.requestTrick('pivot_180', air);
+        this.triggerTrick('pivot_180');
         break;
       case 'KeyU':
       case 'Digit4':
-        this.flow.requestTrick('pirouette', air);
+        this.triggerTrick('pirouette');
         break;
 
-      // Freestyle 长板平花神招
+      // Freestyle 长板平花 + 空中前/后空翻
       case 'KeyB':
       case 'Digit9':
-        this.flow.requestTrick('bigspin', air);
+        this.triggerTrick('bigspin');
         break;
       case 'KeyY':
       case 'Digit0':
-        this.flow.requestTrick('moonwalk_360', air);
+        this.triggerTrick('moonwalk_360');
         break;
       case 'KeyG':
-        this.flow.requestTrick('aero_grab', air);
+        this.triggerTrick('aero_grab');
         break;
       case 'KeyF':
-        this.flow.requestTrick('finger_flip', air);
+        this.triggerTrick('finger_flip');
         break;
       case 'KeyI':
       case 'Digit5':
-        this.flow.requestTrick('tiger_claw', air);
+        this.triggerTrick('tiger_claw');
         break;
       case 'KeyP':
       case 'KeyO':
       case 'Digit6':
-        this.flow.requestTrick('ghostride_kickflip', air);
+        this.triggerTrick('ghostride_kickflip');
+        break;
+      case 'KeyV':
+        this.triggerTrick('frontflip');
+        break;
+      case 'KeyX':
+        this.triggerTrick('backflip');
+        break;
+      case 'KeyZ':
+        this.triggerBail();
         break;
 
       // One-Key Signature Dancing Line!
       case 'KeyQ':
-        this.flow.triggerSignatureLine();
+        this.triggerSignatureLine();
         break;
 
       case 'KeyC':
@@ -558,6 +653,7 @@ export class SakuraLongboardEngine {
         store.toggleMuted();
         break;
     }
+    void air;
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
@@ -636,11 +732,16 @@ export class SakuraLongboardEngine {
 
     const flowPose = this.flow.update(
       simDt,
-      this.input.manual,
+      this.input.manual && !this.sim.isBailing && !this.sim.isStopped,
       this.sim.carveIntensity,
       this.sim.isSliding,
       this.sim.isRampAir
     );
+
+    // Over-holding Nose Manual nonstop past 5.6s causes an authentic balance wipeout!
+    if (!this.isDirector && flowPose.manualActive && flowPose.manualTime > 5.6 && !this.sim.isBailing) {
+      this.sim.triggerBail('翘板过久失衡扑街', Math.sign(this.sim.lean || 1));
+    }
 
     this.accumulator += simDt;
     while (this.accumulator >= FIXED_DT) {
@@ -686,7 +787,7 @@ export class SakuraLongboardEngine {
       this.audio.updateContinuous(
         this.sim.speed,
         this.sim.carveIntensity,
-        flowPose.isAirborne,
+        flowPose.isAirborne || this.sim.isBailing,
         this.sim.isSliding
       );
     }
@@ -699,6 +800,8 @@ export class SakuraLongboardEngine {
     hudBridge.isSwitch = flowPose.isSwitch;
     hudBridge.isSliding = this.sim.isSliding;
     hudBridge.isRampAir = this.sim.isRampAir;
+    hudBridge.isBailing = this.sim.isBailing;
+    hudBridge.isStopped = this.sim.isStopped;
     hudBridge.airHeight = this.sim.airHeight;
     hudBridge.activeTrick = flowPose.activeTrick;
     hudBridge.trickProgress = flowPose.trickProgress;

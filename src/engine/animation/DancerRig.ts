@@ -27,6 +27,8 @@ interface LimbParts {
  */
 export class DancerRig {
   public readonly root = new THREE.Group(); // Placed at sim.worldPos & sim.worldQuat
+  private readonly somersaultPivot = new THREE.Group(); // Shopify-style center-of-mass somersault flip pivot!
+  private readonly somersaultInner = new THREE.Group();
   private readonly boardFrame = new THREE.Group(); // Tilted by carve roll + pitch + trick spins
   private readonly riderFrame = new THREE.Group(); // Skater local space above board
 
@@ -98,8 +100,12 @@ export class DancerRig {
 
   constructor(outfit: OutfitPreset, deck: DeckPreset) {
     this.root.name = 'DancerRigRoot';
-    this.root.add(this.boardFrame);
-    this.root.add(this.riderFrame);
+    this.somersaultPivot.position.set(0, 0.95, 0);
+    this.somersaultInner.position.set(0, -0.95, 0);
+    this.somersaultPivot.add(this.somersaultInner);
+    this.somersaultInner.add(this.boardFrame);
+    this.somersaultInner.add(this.riderFrame);
+    this.root.add(this.somersaultPivot);
 
     this.initMaterials(outfit, deck);
     this.buildLongboard(deck);
@@ -532,6 +538,86 @@ export class DancerRig {
     this.root.position.copy(sim.worldPos);
     this.root.quaternion.copy(sim.worldQuat);
 
+    // Reset somersault pivot & rider frame baseline each frame
+    this.somersaultPivot.position.set(0, 0.95, 0);
+    this.somersaultPivot.rotation.set(0, 0, 0);
+    this.riderFrame.position.set(0, 0, 0);
+    this.riderFrame.rotation.set(0, 0, 0);
+
+    // === WIPEOUT / BAIL TUMBLE ANIMATION (board flies free, skater rolls & sprawls on asphalt!) ===
+    if (sim.isBailing) {
+      const bt = Math.min(1, sim.bailElapsed / sim.bailDuration);
+      const recoverT = bt > 0.78 ? (bt - 0.78) / 0.22 : 0; // smooth spring-back onto deck in last 22%
+      const bailAmt = 1 - recoverT * recoverT;
+
+      // Board flies & tumbles freely using sim.bailBoardOffset / bailBoardRot!
+      this.boardFrame.position.copy(sim.bailBoardOffset).multiplyScalar(bailAmt);
+      this.boardFrame.rotation.set(
+        sim.bailBoardRot.x * bailAmt,
+        sim.bailBoardRot.y * bailAmt,
+        sim.bailBoardRot.z * bailAmt
+      );
+
+      // Skater tumbles forward onto asphalt, performs 1 shoulder roll, then sprawls flat!
+      const rollPhase = Math.min(1, bt / 0.45);
+      const rollEase = 1 - Math.pow(1 - rollPhase, 3);
+      this.riderFrame.position.set(0, 0.22 * bailAmt, 0.12 * bailAmt);
+      this.riderFrame.rotation.order = 'YXZ';
+      this.riderFrame.rotation.set(
+        -1.46 * bailAmt, // flat on asphalt!
+        sim.bailDir * 0.45 * bailAmt,
+        sim.bailDir * rollEase * Math.PI * 2 * bailAmt
+      );
+
+      this.pelvis.position.set(0, 0.88 - 0.08 * bailAmt, 0);
+      this.pelvis.rotation.set(0, 0, 0);
+      this.torso.rotation.set(-0.18 * bailAmt, 0, Math.sin(this.time * 12) * 0.12 * bailAmt);
+      this.head.rotation.set(0.25 * bailAmt, Math.sin(this.time * 16) * 0.35 * bailAmt, 0);
+
+      // Comical dizzy wide/squinted X-eyes!
+      this.leftEye.scale.set(1.6, 0.32, 1);
+      this.rightEye.scale.set(1.6, 0.32, 1);
+      this.leftEye.rotation.z = this.time * 10;
+      this.rightEye.rotation.z = -this.time * 10;
+
+      // Sprawled arms & legs during tumble
+      const flail = Math.sin(this.time * 15) * 0.18 * (1 - bt);
+      this.vFootL.set(-0.28, 0.14 + flail, -0.35);
+      this.vFootR.set(0.28, 0.14 - flail, 0.38);
+      this.vHandL.set(-0.56, 1.18 + flail, -0.32);
+      this.vHandR.set(0.56, 1.12 - flail, 0.25);
+
+      this.pelvis.updateMatrix();
+      this.torso.updateMatrix();
+      this.riderFrame.updateMatrixWorld(true);
+
+      this.vHipL.set(-0.095, -0.02, 0).applyMatrix4(this.pelvis.matrix);
+      this.vHipR.set(0.095, -0.02, 0).applyMatrix4(this.pelvis.matrix);
+      this.vPoleL.set(-0.3, 0.1, -1.0);
+      this.vPoleR.set(0.3, 0.1, -1.0);
+      this.solveTwoBoneIK(this.legL, this.vHipL, this.vFootL, this.vPoleL);
+      this.solveTwoBoneIK(this.legR, this.vHipR, this.vFootR, this.vPoleR);
+
+      this.torsoWorldMat.multiplyMatrices(this.pelvis.matrix, this.torso.matrix);
+      this.vShdL.set(-0.185, 0.39, 0).applyMatrix4(this.torsoWorldMat);
+      this.vShdR.set(0.185, 0.39, 0).applyMatrix4(this.torsoWorldMat);
+      this.vArmPoleL.set(-0.5, -0.3, 0.8);
+      this.vArmPoleR.set(0.5, -0.3, 0.8);
+      this.solveTwoBoneIK(this.armL, this.vShdL, this.vHandL, this.vArmPoleL);
+      this.solveTwoBoneIK(this.armR, this.vShdR, this.vHandR, this.vArmPoleR);
+
+      this.boardFrame.updateMatrixWorld(true);
+      this.rearLeftWheelWorld.set(-0.125, 0.036, 0.42).applyMatrix4(this.boardFrame.matrixWorld);
+      this.rearRightWheelWorld.set(0.125, 0.036, 0.42).applyMatrix4(this.boardFrame.matrixWorld);
+      return;
+    }
+
+    // Restore crisp normal eye shape/rotation when riding
+    this.leftEye.scale.set(1, 1, 1);
+    this.rightEye.scale.set(1, 1, 1);
+    this.leftEye.rotation.z = 0;
+    this.rightEye.rotation.z = 0;
+
     // Landing squash spring-damper
     const squashAcc = -this.landSquash * 120 - this.landSquashVel * 15;
     this.landSquashVel += squashAcc * dt;
@@ -879,6 +965,32 @@ export class DancerRig {
         riderJumpY = hop;
         this.vFootL.set(stepOffX * 0.4, footYBase + hop, -0.26);
         this.vFootR.set(stepOffX * 0.4, footYBase + hop, 0.26);
+      }
+    } else if (trick === 'frontflip' || trick === 'backflip') {
+      // AERIAL FRONTFLIP (V) & BACKFLIP (X): Full 360° somersault around center of mass!
+      const airT = THREE.MathUtils.clamp((p - 0.1) / 0.78, 0, 1);
+      const airArc = Math.sin(airT * Math.PI);
+      const smoothFlip = airT * airT * (3 - 2 * airT);
+      const flipSign = trick === 'frontflip' ? -1 : 1; // -X pitches nose forward (Frontflip), +X pitches back (Backflip)
+
+      // Elevate entire somersaultPivot dramatically into the sky for unmistakable upside-down hangtime!
+      const liftY = sim.isRampAir ? airArc * 0.65 : airArc * 1.42;
+      this.somersaultPivot.position.y = 0.95 + liftY;
+      this.somersaultPivot.rotation.x = flipSign * smoothFlip * Math.PI * 2;
+
+      // Stylish tucked somersault posture with board glued cleanly under sneakers!
+      crouchExtra = p < 0.1 ? (p / 0.1) * 0.24 : airArc * 0.26;
+      torsoPitchX = trick === 'frontflip' ? -0.48 * airArc - 0.14 : 0.28 * airArc - 0.08;
+      this.vFootL.set(0.02, footYBase + 0.04 * airArc, -0.27);
+      this.vFootR.set(-0.02, footYBase + 0.04 * airArc, 0.27);
+      if (trick === 'frontflip') {
+        // Tight aerodynamic grab/tuck arms
+        this.vHandL.set(-0.32 * stanceSign, 0.92, -0.34);
+        this.vHandR.set(0.32 * stanceSign, 0.92, 0.28);
+      } else {
+        // Wide layout backflip anime arms!
+        this.vHandL.set(-0.56 * stanceSign, 1.38, -0.22);
+        this.vHandR.set(0.56 * stanceSign, 1.38, 0.22);
       }
     } else if (trick === 'manual') {
       const wobble = Math.sin(flow.manualTime * 5.6) * 0.05 + Math.cos(flow.manualTime * 3.1) * 0.03;

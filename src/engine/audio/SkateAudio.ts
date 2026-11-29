@@ -291,6 +291,8 @@ export class SkateAudio {
     const popGain = this.ctx.createGain();
     popOsc.type = 'triangle';
     const isAirTrick =
+      trickId === 'frontflip' ||
+      trickId === 'backflip' ||
       trickId === 'tiger_claw' ||
       trickId === 'bigspin' ||
       trickId === 'aero_grab' ||
@@ -387,6 +389,39 @@ export class SkateAudio {
       g.connect(this.sfxGain!);
       osc.start(t);
       osc.stop(t + 0.45);
+    });
+  }
+
+  public playWipeout(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    // Heavy body impact thump
+    const thud = this.ctx.createOscillator();
+    const tg = this.ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(140, now);
+    thud.frequency.exponentialRampToValueAtTime(34, now + 0.24);
+    tg.gain.setValueAtTime(0.5, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    thud.connect(tg);
+    tg.connect(this.sfxGain);
+    thud.start(now);
+    thud.stop(now + 0.3);
+
+    // Clattering bamboo board bounces on asphalt (3 rapid clicks)
+    [0.08, 0.24, 0.42].forEach((delay, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const g = this.ctx!.createGain();
+      const t = now + delay;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(320 - idx * 55, t);
+      osc.frequency.exponentialRampToValueAtTime(110, t + 0.06);
+      g.gain.setValueAtTime(0.24 - idx * 0.05, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.09);
     });
   }
 

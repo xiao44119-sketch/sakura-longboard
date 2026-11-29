@@ -23,7 +23,7 @@ export function TitleScreen({ onStart }: TitleScreenProps) {
           DANCING
         </h1>
         <p className="title-sub">
-          沿着镰仓樱花海岸长坡一路压弯巡航！12 招流行长板 Dancing 走步与平花神招（回眸/遛狗/Fakie Bigspin/圆月/手抓板/小鲤鱼/鬼步）+ 科尔曼手套漂移 + 海滨跳台大飞跃。
+          沿着镰仓樱花海岸长坡一路压弯巡航！14 招长板 Dancing 走步、平花神招（回眸/遛狗/Fakie Bigspin/圆月/手抓板/小鲤鱼/前空翻/后空翻）+ 科尔曼手套漂移 + 真实翻车摔倒！
         </p>
 
         <div className="title-actions">
@@ -47,9 +47,9 @@ export function TitleScreen({ onStart }: TitleScreenProps) {
         </div>
 
         <div className="title-hints">
-          <span className="hint-chip">A/D 或滑屏压弯 · SHIFT 科尔曼手套漂移</span>
-          <span className="hint-chip">Q 一键社长级「一条线」连招</span>
-          <span className="hint-chip">B Bigspin · Y 圆月 · G 手抓板 · F 小鲤鱼</span>
+          <span className="hint-chip">A/D 或滑屏压弯 · SHIFT 科尔曼手套漂移 · S 刹停唤出面板</span>
+          <span className="hint-chip">X / V 空中后空翻 / 前空翻 · Q 一键社长级「一条线」</span>
+          <span className="hint-chip">TAB 随时唤醒完整招式库与设置</span>
           {bestScore > 0 && (
             <span className="hint-chip" style={{ background: '#ff5c99' }}>
               🏆 巡航最高 {bestScore.toLocaleString()}

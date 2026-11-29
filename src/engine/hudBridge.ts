@@ -12,6 +12,8 @@ export interface HudTelemetry {
   isSwitch: boolean; // Fakie / Switch stance
   isSliding: boolean; // Coleman Slide active
   isRampAir: boolean; // Airborne off coastal ramp
+  isBailing: boolean; // Wipeout / falling animation active
+  isStopped: boolean; // Rider braked to a full stop
   airHeight: number;
   activeTrick: TrickId | null;
   trickProgress: number;
@@ -39,6 +41,8 @@ export const hudBridge: HudTelemetry = {
   isSwitch: false,
   isSliding: false,
   isRampAir: false,
+  isBailing: false,
+  isStopped: false,
   airHeight: 0,
   activeTrick: null,
   trickProgress: 0,

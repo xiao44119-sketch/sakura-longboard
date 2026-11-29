@@ -20,9 +20,14 @@ export class FollowCam {
   private initialized = false;
   private currentFov = 62;
   private rollAngle = 0;
+  private shakeIntensity = 0;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(62, aspect, 0.1, 1200);
+  }
+
+  public triggerShake(amount = 0.35): void {
+    this.shakeIntensity = Math.min(0.6, this.shakeIntensity + amount);
   }
 
   public setAspect(aspect: number): void {
@@ -67,6 +72,13 @@ export class FollowCam {
 
     // Subtle dramatic zoom-in punch on signature freestyle tricks, Coleman Slide & Ramp Big Air!
     if (
+      flow.activeTrick === 'frontflip' ||
+      flow.activeTrick === 'backflip'
+    ) {
+      backDist *= 1.12;
+      height += 0.25;
+      targetFov += 5.5;
+    } else if (
       flow.activeTrick === 'tiger_claw' ||
       flow.activeTrick === 'pirouette' ||
       flow.activeTrick === 'finger_flip' ||
@@ -74,6 +86,11 @@ export class FollowCam {
     ) {
       backDist *= 0.9;
       targetFov += 4;
+    }
+    if (sim.isBailing) {
+      backDist += 0.9;
+      height = Math.max(1.3, height * 0.85);
+      lookHeight = 0.45;
     }
     if (sim.isSliding) {
       height *= 0.82;
@@ -116,6 +133,11 @@ export class FollowCam {
     }
 
     this.camera.position.copy(this.currentPos);
+    if (this.shakeIntensity > 0.002) {
+      this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
+      this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity;
+      this.shakeIntensity *= Math.exp(-dt * 7.5);
+    }
     this.camera.lookAt(this.currentLook);
 
     // Subtle surfer camera bank into deep carves

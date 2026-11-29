@@ -242,6 +242,32 @@ export class FlowStateMachine {
     }
   }
 
+  public isMidFlip(): boolean {
+    return (
+      (this.activeTrick === 'frontflip' || this.activeTrick === 'backflip') &&
+      this.trickProgress > 0.14 &&
+      this.trickProgress < 0.78
+    );
+  }
+
+  public cancelComboOnBail(): number {
+    const lost = Math.round(this.comboScore * this.comboMultiplier);
+    this.activeTrick = null;
+    this.trickElapsed = 0;
+    this.trickProgress = 0;
+    this.bufferedTrick = null;
+    this.autoQueue = [];
+    this.comboScore = 0;
+    this.comboMultiplier = 1;
+    this.comboTimer = 0;
+    this.chainNames = [];
+    this.chainIds = [];
+    this.lastTrickId = null;
+    this.dancingLineAwardedInCombo = false;
+    this.masterLineAwardedInCombo = false;
+    return lost;
+  }
+
   public forceBankNow(): void {
     if (this.comboScore > 0) {
       const banked = Math.round(this.comboScore * this.comboMultiplier);
@@ -340,8 +366,12 @@ export class FlowStateMachine {
       if (this.trickProgress >= 1) {
         const finished = this.activeTrick;
         const impact =
-          finished === 'tiger_claw' || finished === 'finger_flip' || finished === 'bigspin'
-            ? 5.2
+          finished === 'frontflip' ||
+          finished === 'backflip' ||
+          finished === 'tiger_claw' ||
+          finished === 'finger_flip' ||
+          finished === 'bigspin'
+            ? 5.6
             : finished === 'aero_grab' || finished === 'ghostride_kickflip' || finished === 'moonwalk_360'
             ? 4.0
             : 1.6;
@@ -386,12 +416,14 @@ export class FlowStateMachine {
     }
 
     const isTrickAir =
-      (this.activeTrick === 'tiger_claw' ||
+      (this.activeTrick === 'frontflip' ||
+        this.activeTrick === 'backflip' ||
+        this.activeTrick === 'tiger_claw' ||
         this.activeTrick === 'bigspin' ||
         this.activeTrick === 'aero_grab' ||
         this.activeTrick === 'finger_flip') &&
-      p > 0.14 &&
-      p < 0.86;
+      p > 0.12 &&
+      p < 0.88;
 
     return {
       activeTrick: this.activeTrick,
