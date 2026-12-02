@@ -1,5 +1,13 @@
 import { getBiomeIdAt } from '../world/BiomeSystem';
 import type { BiomeId, PowerupKind } from '../types';
+import { getActiveLapLength, isCircuitMode, wrapTrackS } from './TrackSpline';
+
+export interface ItemBoxSpot {
+  id: number;
+  s: number;
+  lateral: number;
+  height: number;
+}
 
 export interface CoastalRamp {
   id: number;
@@ -85,6 +93,29 @@ export const PETAL_LINE_INTERVAL_M = 92;
 
 const setpieceCache = new Map<number, TrackSetpiece>();
 
+export function clearSetpieceCache(): void {
+  setpieceCache.clear();
+}
+
+/**
+ * Glowing Combat Item Boxes placed in 3-lane rows around closed Circuit tracks!
+ */
+export function getCircuitItemBoxes(): ItemBoxSpot[] {
+  if (!isCircuitMode()) return [];
+  const L = getActiveLapLength();
+  const fractions = [0.14, 0.44, 0.74];
+  const lanes = [-2.5, 0.0, 2.5];
+  const list: ItemBoxSpot[] = [];
+  let id = 1;
+  for (const frac of fractions) {
+    const s = frac * L;
+    for (const lat of lanes) {
+      list.push({ id: id++, s, lateral: lat, height: 0.92 });
+    }
+  }
+  return list;
+}
+
 /**
  * Evaluates a GrindRail's lateral offset and height at longitudinal distance s.
  */
@@ -109,6 +140,10 @@ export function evaluateRailPoint(
  */
 export function getSetpieceForSegment(segIndex: number): TrackSetpiece | null {
   if (segIndex < 0) return null;
+  if (isCircuitMode()) {
+    const maxSeg = Math.floor((getActiveLapLength() - 62) / SETPIECE_INTERVAL_M);
+    if (segIndex > maxSeg) return null;
+  }
   const cached = setpieceCache.get(segIndex);
   if (cached) return cached;
 
@@ -710,9 +745,10 @@ export function getSetpieceForSegment(segIndex: number): TrackSetpiece | null {
 }
 
 export function sampleRampAt(
-  s: number,
+  sRaw: number,
   lateral: number
 ): { ramp: CoastalRamp; height: number; progress: number; slopeDyDs: number } | null {
+  const s = wrapTrackS(sRaw);
   const seg = Math.floor((s - 26) / SETPIECE_INTERVAL_M);
   for (let idx = Math.max(0, seg - 1); idx <= seg + 1; idx++) {
     const sp = getSetpieceForSegment(idx);
@@ -733,12 +769,13 @@ export function sampleRampAt(
 }
 
 export function findRailSnapCandidate(
-  s: number,
+  sRaw: number,
   lateral: number,
   airHeight: number,
   airVelY: number,
   ignoreRailId: number
 ): { rail: GrindRail; lateral: number; height: number; t: number; slopeDyDs: number } | null {
+  const s = wrapTrackS(sRaw);
   const seg = Math.floor((s - 26) / SETPIECE_INTERVAL_M);
   for (let idx = Math.max(0, seg - 1); idx <= seg + 1; idx++) {
     const sp = getSetpieceForSegment(idx);
@@ -749,7 +786,6 @@ export function findRailSnapCandidate(
         const pt = evaluateRailPoint(rail, s);
         const latDist = Math.abs(lateral - pt.lateral);
         const hDiff = airHeight - pt.height;
-        // Easy smooth entry near rail start on ground OR descending onto elevated arch rail from kicker!
         const entryAtFront = pt.t < 0.2 && pt.height < 0.55 && airHeight < 0.65 && latDist < 0.92;
         const landingOnRail =
           latDist < 0.98 &&
@@ -765,26 +801,26 @@ export function findRailSnapCandidate(
 }
 
 export function sampleBankedWallAt(
-  s: number,
+  sRaw: number,
   lateral: number
 ): { wall: BankedWall; height: number; rollAngle: number; wallFrac: number } | null {
+  const s = wrapTrackS(sRaw);
   const seg = Math.floor((s - 26) / SETPIECE_INTERVAL_M);
   for (let idx = Math.max(0, seg - 1); idx <= seg + 1; idx++) {
     const sp = getSetpieceForSegment(idx);
     if (!sp) continue;
     for (const wall of sp.walls) {
       if (s >= wall.sStart && s <= wall.sStart + wall.length) {
-        const innerEdge = wall.lateralOuter + wall.width; // e.g., -3.5
+        const innerEdge = wall.lateralOuter + wall.width;
         if (lateral < innerEdge) {
           const u = Math.max(0, Math.min(1, (innerEdge - lateral) / wall.width));
-          // Smooth end ramps in first/last 2.6m so entry/exit never snags
           const endBlend = Math.min(
             1,
             Math.min((s - wall.sStart) / 2.6, (wall.sStart + wall.length - s) / 2.6)
           );
           const wallFrac = u * endBlend;
           const height = wall.maxHeight * Math.pow(u, 1.45) * endBlend;
-          const rollAngle = -wallFrac * 0.74; // stylish ~42deg banked wall carve!
+          const rollAngle = -wallFrac * 0.74;
           return { wall, height, rollAngle, wallFrac };
         }
       }
@@ -794,7 +830,7 @@ export function sampleBankedWallAt(
 }
 
 export function sampleTrackInteractionsAt(
-  s: number,
+  sRaw: number,
   lateral: number,
   airHeight: number,
   smashedBoulderIds: Set<number>,
@@ -806,6 +842,7 @@ export function sampleTrackInteractionsAt(
   hitBoulder: RoadHazard | null;
   pickupPowerup: PowerupOrb | null;
 } {
+  const s = wrapTrackS(sRaw);
   let onSand = false;
   let onIce = false;
   let turboPad: TurboPad | null = null;
@@ -874,6 +911,10 @@ export function sampleTrackInteractionsAt(
  */
 export function getPetalLineForSegment(lineIndex: number): PetalOrb[] {
   if (lineIndex < 0) return [];
+  if (isCircuitMode()) {
+    const maxLine = Math.floor((getActiveLapLength() - 78) / PETAL_LINE_INTERVAL_M);
+    if (lineIndex > maxLine) return [];
+  }
   const sBase = 48 + lineIndex * PETAL_LINE_INTERVAL_M;
   const count = 6;
   const spacing = 5.2;

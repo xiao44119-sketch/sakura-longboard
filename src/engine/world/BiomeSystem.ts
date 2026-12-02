@@ -117,7 +117,14 @@ export interface BiomeSample {
   dragMult: number;
 }
 
+let lockedBiomeOverride: BiomeId | null = null;
+
+export function setBiomeOverride(biomeId: BiomeId | null): void {
+  lockedBiomeOverride = biomeId;
+}
+
 export function getBiomeIdAt(s: number): BiomeId {
+  if (lockedBiomeOverride) return lockedBiomeOverride;
   const safeS = Math.max(0, s);
   const idx = Math.floor(safeS / BIOME_LENGTH_M) % BIOME_ORDER.length;
   return BIOME_ORDER[idx];
@@ -154,6 +161,27 @@ export function createBiomeSample(): BiomeSample {
  * Smoothly blends all visual & physical parameters across biome transitions.
  */
 export function sampleBiome(s: number, out: BiomeSample): BiomeSample {
+  if (lockedBiomeOverride) {
+    const p = PALETTES[lockedBiomeOverride];
+    out.primaryId = p.id;
+    out.skyZenith.copy(p.skyZenith);
+    out.skyMid.copy(p.skyMid);
+    out.skyHorizon.copy(p.skyHorizon);
+    out.fogColor.copy(p.fogColor);
+    out.oceanShallow.copy(p.oceanShallow);
+    out.oceanMid.copy(p.oceanMid);
+    out.oceanDeep.copy(p.oceanDeep);
+    out.roadTint.copy(p.roadTint);
+    out.cliffColor.copy(p.cliffColor);
+    out.bluffColor.copy(p.bluffColor);
+    out.particleA.copy(p.particleA);
+    out.particleB.copy(p.particleB);
+    out.grip = p.grip;
+    out.slopeMult = p.slopeMult;
+    out.dragMult = p.dragMult;
+    return out;
+  }
+
   const safeS = Math.max(0, s);
   const seg = Math.floor(safeS / BIOME_LENGTH_M);
   const localS = safeS - seg * BIOME_LENGTH_M;

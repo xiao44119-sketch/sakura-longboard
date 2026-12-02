@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { DeckPreset } from '../types';
+import type { DeckPreset, GriptapeStyleId } from '../types';
 
 let cachedToonRamp3: THREE.DataTexture | null = null;
 let cachedToonRamp4: THREE.DataTexture | null = null;
@@ -218,9 +218,12 @@ export function createCoastalRoadTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Generates stylized dancing longboard top grip-tape + dancing center cutout artwork.
+ * Generates V4.0 rich hand-crafted longboard top deck graphics (8 patterns) + 3 griptape cutout styles!
  */
-export function createDeckTopTexture(preset: DeckPreset): THREE.CanvasTexture {
+export function createDeckTopTexture(
+  preset: DeckPreset,
+  griptapeId: GriptapeStyleId = 'clear_center'
+): THREE.CanvasTexture {
   const w = 256;
   const h = 1024;
   const canvas = document.createElement('canvas');
@@ -228,11 +231,11 @@ export function createDeckTopTexture(preset: DeckPreset): THREE.CanvasTexture {
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  // Natural bamboo / painted deck base
+  // 1. Base bamboo / dark lacquer finish
   ctx.fillStyle = preset.baseColor;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle wood grain lines
+  // Subtle wood grain
   ctx.strokeStyle = 'rgba(110, 75, 40, 0.14)';
   ctx.lineWidth = 2;
   for (let x = 16; x < w; x += 18) {
@@ -242,45 +245,162 @@ export function createDeckTopTexture(preset: DeckPreset): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Grip tape areas on nose, tail, and rails (classic dancing longboard clear-center griptape!)
-  ctx.fillStyle = '#1f2330';
-  // Nose & Tail grip zones
-  ctx.fillRect(0, 0, w, h * 0.25);
-  ctx.fillRect(0, h * 0.75, w, h * 0.25);
-  // Side rail grip strips
-  ctx.fillRect(0, h * 0.25, w * 0.17, h * 0.5);
-  ctx.fillRect(w * 0.83, h * 0.25, w * 0.17, h * 0.5);
+  // 2. Signature Artistic Centerpiece Pattern (8 distinct handcrafted styles!)
+  ctx.save();
+  if (preset.pattern === 'wave') {
+    for (let y = 260; y < 760; y += 64) {
+      ctx.strokeStyle = preset.accentA;
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.bezierCurveTo(w * 0.35, y - 42, w * 0.65, y + 42, w, y);
+      ctx.stroke();
+      ctx.strokeStyle = preset.accentB;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, y + 16);
+      ctx.bezierCurveTo(w * 0.35, y - 24, w * 0.65, y + 54, w, y + 16);
+      ctx.stroke();
+    }
+  } else if (preset.pattern === 'cyber') {
+    ctx.strokeStyle = preset.accentA;
+    ctx.lineWidth = 4;
+    for (let i = 0; i < 12; i++) {
+      const yy = 240 + i * 48;
+      ctx.beginPath();
+      ctx.moveTo(24, yy);
+      ctx.lineTo(w * 0.4, yy);
+      ctx.lineTo(w * 0.55, yy + 22);
+      ctx.lineTo(w - 24, yy + 22);
+      ctx.stroke();
+      ctx.fillStyle = i % 2 === 0 ? preset.accentB : preset.accentA;
+      ctx.beginPath();
+      ctx.arc(w * 0.55, yy + 22, 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (preset.pattern === 'gold_zen') {
+    // Kintsugi gold lacquer veins + zen circles
+    ctx.strokeStyle = preset.accentA;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.2, 240);
+    ctx.lineTo(w * 0.55, 420);
+    ctx.lineTo(w * 0.3, 610);
+    ctx.lineTo(w * 0.78, 790);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.32)';
+    ctx.lineWidth = 3;
+    for (let r = 24; r <= 96; r += 24) {
+      ctx.beginPath();
+      ctx.arc(w * 0.5, h * 0.5, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  } else if (preset.pattern === 'crimson_moon') {
+    ctx.fillStyle = preset.accentA;
+    ctx.beginPath();
+    ctx.arc(w * 0.5, h * 0.5, 76, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = preset.baseColor;
+    ctx.beginPath();
+    ctx.arc(w * 0.58, h * 0.48, 62, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = preset.accentB;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(36, 290, w - 72, 444);
+  } else if (preset.pattern === 'aurora') {
+    const ag = ctx.createLinearGradient(0, 240, w, 780);
+    ag.addColorStop(0, preset.accentA);
+    ag.addColorStop(0.5, preset.accentB);
+    ag.addColorStop(1, '#38bdf8');
+    ctx.fillStyle = ag;
+    ctx.globalAlpha = 0.55;
+    ctx.fillRect(0, 240, w, 544);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, 340);
+    ctx.lineTo(w * 0.78, h * 0.5);
+    ctx.lineTo(w * 0.5, 684);
+    ctx.lineTo(w * 0.22, h * 0.5);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (preset.pattern === 'sunset') {
+    const sg = ctx.createLinearGradient(0, 250, 0, 770);
+    sg.addColorStop(0, preset.accentA);
+    sg.addColorStop(1, preset.accentB);
+    ctx.fillStyle = sg;
+    ctx.beginPath();
+    ctx.arc(w * 0.5, h * 0.5, 78, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = preset.baseColor;
+    for (let y = h * 0.5 + 12; y < h * 0.5 + 80; y += 16) {
+      ctx.fillRect(40, y, w - 80, 6);
+    }
+  } else {
+    // Classic sakura / bamboo dancing center stripe + 5-petal sakura bloom!
+    ctx.fillStyle = preset.accentA;
+    ctx.globalAlpha = 0.28;
+    ctx.fillRect(w * 0.47, h * 0.28, w * 0.06, h * 0.44);
+    ctx.globalAlpha = 1;
+    ctx.translate(w * 0.5, h * 0.5);
+    for (let i = 0; i < 5; i++) {
+      ctx.rotate((Math.PI * 2) / 5);
+      ctx.fillStyle = preset.accentA;
+      ctx.beginPath();
+      ctx.ellipse(0, -28, 13, 22, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#fff5d6';
+    ctx.beginPath();
+    ctx.arc(0, 0, 11, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // 3. Griptape Cutout Style Layer
+  if (griptapeId === 'full_race') {
+    ctx.fillStyle = 'rgba(24, 27, 38, 0.88)';
+    ctx.fillRect(0, 0, w, h);
+    // Bold racing center stripe + side pin stripes
+    ctx.fillStyle = preset.accentA;
+    ctx.fillRect(w * 0.45, 0, w * 0.1, h);
+    ctx.fillStyle = preset.accentB;
+    ctx.fillRect(w * 0.12, 0, 8, h);
+    ctx.fillRect(w * 0.88 - 8, 0, 8, h);
+  } else if (griptapeId === 'sakura_cutout') {
+    ctx.fillStyle = '#1f2330';
+    ctx.fillRect(0, 0, w, h * 0.26);
+    ctx.fillRect(0, h * 0.74, w, h * 0.26);
+    // Stylish diagonal geometric grip bands on flanks
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.26);
+    ctx.lineTo(w * 0.34, h * 0.5);
+    ctx.lineTo(0, h * 0.74);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(w, h * 0.26);
+    ctx.lineTo(w * 0.66, h * 0.5);
+    ctx.lineTo(w, h * 0.74);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    // Classic clear-center dancing griptape
+    ctx.fillStyle = '#1f2330';
+    ctx.fillRect(0, 0, w, h * 0.25);
+    ctx.fillRect(0, h * 0.75, w, h * 0.25);
+    ctx.fillRect(0, h * 0.25, w * 0.16, h * 0.5);
+    ctx.fillRect(w * 0.84, h * 0.25, w * 0.16, h * 0.5);
+  }
 
   // Accent chevron bands
   ctx.fillStyle = preset.accentA;
-  ctx.fillRect(0, h * 0.23, w, 14);
-  ctx.fillRect(0, h * 0.75 - 14, w, 14);
-
+  ctx.fillRect(0, h * 0.23, w, 12);
+  ctx.fillRect(0, h * 0.75 - 12, w, 12);
   ctx.fillStyle = preset.accentB;
-  ctx.fillRect(0, h * 0.252, w, 7);
-  ctx.fillRect(0, h * 0.748 - 7, w, 7);
-
-  // Center dancing guide stripe & sakura emblem
-  ctx.fillStyle = preset.accentA;
-  ctx.globalAlpha = 0.28;
-  ctx.fillRect(w * 0.47, h * 0.28, w * 0.06, h * 0.44);
-  ctx.globalAlpha = 1;
-
-  // Stylized 5-petal sakura bloom in deck center
-  ctx.save();
-  ctx.translate(w * 0.5, h * 0.5);
-  for (let i = 0; i < 5; i++) {
-    ctx.rotate((Math.PI * 2) / 5);
-    ctx.fillStyle = preset.accentA;
-    ctx.beginPath();
-    ctx.ellipse(0, -28, 13, 22, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.fillStyle = '#fff5d6';
-  ctx.beginPath();
-  ctx.arc(0, 0, 11, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  ctx.fillRect(0, h * 0.248, w, 6);
+  ctx.fillRect(0, h * 0.752 - 6, w, 6);
 
   // Truck bolt dots
   ctx.fillStyle = '#ffffff';

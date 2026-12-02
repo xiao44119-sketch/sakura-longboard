@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import type { StageId } from '../types';
+import { STAGE_DEFS, type StageDef } from './StageRegistry';
+import { CircuitSpline } from './CircuitSpline';
 
 export interface TrackSample {
   s: number;
@@ -6,18 +9,54 @@ export interface TrackSample {
   tangent: THREE.Vector3;
   right: THREE.Vector3;
   normal: THREE.Vector3;
-  grade: number; // dy/ds (negative means downhill)
-  curvature: number; // d^2x/ds^2 approx
+  grade: number; // dy/ds (+ uphill, - downhill)
+  curvature: number; // signed horizontal curvature
 }
 
 export const ROAD_WIDTH = 12.0;
 export const ROAD_HALF_WIDTH = ROAD_WIDTH * 0.5;
 export const SAFE_LATERAL_LIMIT = ROAD_HALF_WIDTH - 1.15;
 
+// Active track state: Endless Highway OR Closed 3D Circuit Stage!
+const circuitCache = new Map<StageId, CircuitSpline>();
+let activeCircuit: CircuitSpline | null = null;
+
+export function setActiveTrackEndless(): void {
+  activeCircuit = null;
+}
+
+export function setActiveTrackCircuit(stageId: StageId): CircuitSpline {
+  let c = circuitCache.get(stageId);
+  if (!c) {
+    c = new CircuitSpline(STAGE_DEFS[stageId]);
+    circuitCache.set(stageId, c);
+  }
+  activeCircuit = c;
+  return c;
+}
+
+export function isCircuitMode(): boolean {
+  return activeCircuit !== null;
+}
+
+export function getActiveCircuit(): CircuitSpline | null {
+  return activeCircuit;
+}
+
+export function getActiveStageDef(): StageDef | null {
+  return activeCircuit ? activeCircuit.stage : null;
+}
+
+export function getActiveLapLength(): number {
+  return activeCircuit ? activeCircuit.totalLength : Infinity;
+}
+
+export function wrapTrackS(s: number): number {
+  return activeCircuit ? activeCircuit.wrapS(s) : s;
+}
+
 /**
- * Analytical infinite Sakura Coast downhill spline.
- * +s travels forward along -Z, sweeping in rhythmic carving S-curves
- * with a gentle continuous coastal slope (~5.2%) beside the ocean (+X right).
+ * Analytical infinite Sakura Coast downhill spline (Endless Cruise & 60s Flow modes).
  */
 export function trackCenterX(s: number): number {
   return (
@@ -28,7 +67,6 @@ export function trackCenterX(s: number): number {
 }
 
 export function trackCenterY(s: number): number {
-  // Continuous gentle downhill with smooth rollers so speed stays lively and dreamy
   return -s * 0.052 + 1.55 * Math.sin(s * 0.014) + 0.55 * Math.cos(s * 0.029);
 }
 
@@ -69,6 +107,10 @@ export function sampleTrack(s: number, out?: TrackSample): TrackSample {
     curvature: 0,
   };
 
+  if (activeCircuit) {
+    return activeCircuit.sample(s, target);
+  }
+
   const x = trackCenterX(s);
   const y = trackCenterY(s);
   const z = -s;
@@ -81,7 +123,6 @@ export function sampleTrack(s: number, out?: TrackSample): TrackSample {
   target.position.set(x, y, z);
   target.tangent.set(dx, dy, dz).normalize();
 
-  // Keep lateral cross-section level so carving & guardrails feel crisp
   target.right.crossVectors(target.tangent, _up).normalize();
   target.normal.crossVectors(target.right, target.tangent).normalize();
 
@@ -90,10 +131,6 @@ export function sampleTrack(s: number, out?: TrackSample): TrackSample {
   return target;
 }
 
-/**
- * Computes a world-space point on the coastal road given longitudinal distance `s`,
- * lateral offset `lateral` (-left cliff, +right ocean), and vertical height `upOffset`.
- */
 export function trackToWorld(
   s: number,
   lateral: number,

@@ -1,63 +1,144 @@
-import type { GameMode } from '../engine/types';
+import { STAGE_DEFS, STAGE_ORDER } from '../engine/physics/StageRegistry';
+import type { GameMode, StageId } from '../engine/types';
 import { useGameStore } from '../store/gameStore';
 
 interface TitleScreenProps {
-  onStart: (mode: GameMode) => void;
+  onStart: (mode: GameMode, stageId?: StageId) => void;
+}
+
+function fmtSec(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const r = sec - m * 60;
+  return `${String(m).padStart(2, '0')}:${r.toFixed(2).padStart(5, '0')}`;
 }
 
 export function TitleScreen({ onStart }: TitleScreenProps) {
   const bestScore = useGameStore((s) => s.bestScore);
-  const bestChallengeScore = useGameStore((s) => s.bestChallengeScore);
+  const stageId = useGameStore((s) => s.stageId);
+  const stageBestTimes = useGameStore((s) => s.stageBestTimes);
+  const controlStyle = useGameStore((s) => s.controlStyle);
+
+  const setStageId = useGameStore((s) => s.setStageId);
+  const setControlStyle = useGameStore((s) => s.setControlStyle);
   const setCustomizerOpen = useGameStore((s) => s.setCustomizerOpen);
+  const setRoomModalOpen = useGameStore((s) => s.setRoomModalOpen);
+
+  const activeStage = STAGE_DEFS[stageId];
+  const stagePb = stageBestTimes[stageId];
 
   return (
     <div className="title-overlay">
       <div />
-      <div className="title-hero">
+      <div className="title-hero title-hero-v4">
         <div className="title-kicker">
-          <span>🌸 SAKURA ODYSSEY V3.0 · 4 BIOMES × 50-50 × NITRO</span>
+          <span>🛹 SAKURA ODYSSEY V4.0 · 环形闯关 × 影子赛跑 × 道具乱斗 × 硬核搓招</span>
         </div>
         <h1 className="title-main">
           SAKURA
           <br />
           DANCING
         </h1>
-        <p className="title-sub">
-          四大惊险地貌无缝穿梭（樱花海岸 → 落日金沙 → 乱石峡谷 → 冰雪急坡）！50-50 金属滑杆火花瀑布、40°大弯墙、巨型冲坡空翻、氮气加速撞碎乱石 + 14 招长板走板平花！
-        </p>
 
-        <div className="title-actions">
-          <button className="ink-btn primary start-cta" onClick={() => onStart('cruise')}>
-            ▶ 海岸大冒险
-          </button>
+        {/* Dual Control Style Switcher: Arcade Thrill vs Pro Multi-Key Combos */}
+        <div className="style-toggle-bar">
           <button
-            className="ink-btn"
-            style={{ padding: '14px 20px', fontSize: 16, background: '#ffe066' }}
-            onClick={() => onStart('challenge')}
+            className={`ink-btn style-pill ${controlStyle === 'arcade' ? 'active-arcade' : ''}`}
+            onClick={() => setControlStyle('arcade')}
           >
-            ⏱️ 60秒 Flow 挑战
+            ⚡ 爽玩冲刺流（一键丝滑）
+          </button>
+          <button
+            className={`ink-btn style-pill ${controlStyle === 'pro' ? 'active-pro' : ''}`}
+            onClick={() => setControlStyle('pro')}
+          >
+            🎯 硬核搓招流（多键×1.6分）
+          </button>
+        </div>
+
+        {/* 4 Closed-Loop Circuit Stage Picker */}
+        <div className="ink-card stage-picker-card">
+          <div className="stage-picker-head">
+            <span className="score-label">🏁 环形闯关赛道（真上下坡 · 圈数计时）</span>
+            {stagePb !== undefined && (
+              <span className="pb-pill">👻 PB {fmtSec(stagePb)}</span>
+            )}
+          </div>
+          <div className="stage-pills-row">
+            {STAGE_ORDER.map((sid) => {
+              const st = STAGE_DEFS[sid];
+              const pb = stageBestTimes[sid];
+              return (
+                <button
+                  key={sid}
+                  className={`ink-btn stage-chip ${stageId === sid ? 'selected' : ''}`}
+                  style={{ borderColor: stageId === sid ? st.accent : undefined }}
+                  onClick={() => setStageId(sid)}
+                >
+                  <span>{st.badge}</span>
+                  {pb !== undefined && <span className="stage-chip-pb">{fmtSec(pb)}</span>}
+                </button>
+              );
+            })}
+          </div>
+          <div className="stage-sub-desc">
+            <b>{activeStage.name}</b> ({activeStage.laps}圈) · {activeStage.subtitle}
+          </div>
+
+          <div className="stage-launch-row">
+            <button
+              className="ink-btn primary stage-go-btn"
+              onClick={() => onStart('time_trial', stageId)}
+            >
+              👻 计时 & 影子赛跑
+            </button>
+            <button
+              className="ink-btn stage-go-btn"
+              style={{ background: '#ffe066' }}
+              onClick={() => onStart('grand_prix', stageId)}
+            >
+              🏆 NPC 道具争名次
+            </button>
+          </div>
+        </div>
+
+        {/* Secondary Modes & Longboard Workshop */}
+        <div className="title-actions" style={{ marginTop: 12 }}>
+          <button
+            className="ink-btn"
+            style={{ padding: '11px 16px', fontSize: 14, background: '#c7f9ff' }}
+            onClick={() => setRoomModalOpen(true)}
+          >
+            🌐 多人开黑（竞速 / 斗舞一条线）
           </button>
           <button
             className="ink-btn"
-            style={{ padding: '14px 16px', fontSize: 14 }}
+            style={{ padding: '11px 15px', fontSize: 14, background: '#ffe8f3' }}
             onClick={() => setCustomizerOpen(true)}
           >
-            🎨 换装/板面
+            🛹 长板工坊（4板型/夜光轮）
+          </button>
+          <button
+            className="ink-btn"
+            style={{ padding: '11px 14px', fontSize: 13.5 }}
+            onClick={() => onStart('cruise')}
+          >
+            🌸 无尽巡航
+          </button>
+          <button
+            className="ink-btn"
+            style={{ padding: '11px 14px', fontSize: 13.5 }}
+            onClick={() => onStart('challenge')}
+          >
+            ⏱️ 60s 挑战
           </button>
         </div>
 
         <div className="title-hints">
-          <span className="hint-chip">E 氮气喷射碎石 / 空中子弹时间 · 靠近滑杆自动 50-50</span>
-          <span className="hint-chip">C 切换4种视角（含极速贴地）· X/V 空中空翻 · Q 一条线</span>
-          <span className="hint-chip">TAB 随时唤醒招式表与4大地貌一键传送</span>
+          <span className="hint-chip">上坡靠 A/D 泵压 / W 蹬板 / E 氮气冲顶 · 右键/T 放竞速道具</span>
+          <span className="hint-chip">硬核流：J→K 交叉步 · A/D+J+K 搓 Bigspin · SPACE+F 小鲤鱼</span>
           {bestScore > 0 && (
             <span className="hint-chip" style={{ background: '#ff5c99' }}>
               🏆 巡航最高 {bestScore.toLocaleString()}
-            </span>
-          )}
-          {bestChallengeScore > 0 && (
-            <span className="hint-chip" style={{ background: '#f59e0b' }}>
-              ⏱️ 60s最高 {bestChallengeScore.toLocaleString()}
             </span>
           )}
         </div>

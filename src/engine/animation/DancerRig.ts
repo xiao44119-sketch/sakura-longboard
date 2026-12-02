@@ -4,13 +4,25 @@ import {
   createCelMaterial,
   createDeckTopTexture,
 } from '../rendering/ToonMaterials';
-import type { DeckPreset, OutfitPreset } from '../types';
+import {
+  DECK_PRESETS,
+  DECK_SHAPES,
+  OUTFIT_PRESETS,
+  TRUCK_STYLES,
+  WHEEL_STYLES,
+  type BackgearId,
+  type BoardConfig,
+  type DeckPreset,
+  type DeckShapeDef,
+  type HeadgearId,
+  type OutfitPreset,
+  type RiderAppearance,
+  type VisorStyleId,
+} from '../types';
 import type { LongboardSim } from '../physics/LongboardSim';
 import type { FlowPoseState } from './FlowStateMachine';
 
-const DECK_LENGTH = 1.22; // 48-inch dancing longboard!
-const DECK_WIDTH = 0.25;
-const DECK_Y = 0.105; // deck surface height above road
+const DECK_Y = 0.105; // default deck surface height above road
 
 interface LimbParts {
   upper: THREE.Group;
@@ -32,15 +44,20 @@ export class DancerRig {
   private readonly boardFrame = new THREE.Group(); // Tilted by carve roll + pitch + trick spins
   private readonly riderFrame = new THREE.Group(); // Skater local space above board
 
-  // Longboard parts
+  // Longboard parts (V4.0 Workshop customizable 3D shapes, trucks & glowing wheels!)
   private deckMesh!: THREE.Mesh;
   private deckBasePositions!: Float32Array;
   private deckMat!: THREE.MeshToonMaterial;
+  private truckHangerMat!: THREE.MeshToonMaterial;
+  private truckBaseMat!: THREE.MeshToonMaterial;
   private wheelMat!: THREE.MeshToonMaterial;
+  private wheelGlowMat!: THREE.MeshBasicMaterial;
   private frontTruckPivot = new THREE.Group();
   private rearTruckPivot = new THREE.Group();
   private wheels: THREE.Mesh[] = [];
   private currentDeckTex: THREE.CanvasTexture | null = null;
+  private currentDeckLength = 1.24;
+  private currentDeckY = DECK_Y;
 
   // Character rig parts
   private pelvis = new THREE.Group();
@@ -48,7 +65,12 @@ export class DancerRig {
   private head = new THREE.Group();
   private leftEye!: THREE.Mesh;
   private rightEye!: THREE.Mesh;
+  private cyberBarMesh!: THREE.Mesh;
+  private scarfRoot = new THREE.Group();
   private scarfSegments: THREE.Group[] = [];
+  private backpackGroup = new THREE.Group();
+  private headgearGroups!: Record<HeadgearId, THREE.Group>;
+  private activeVisorStyle: VisorStyleId = 'pill_eyes';
 
   private legL!: LimbParts;
   private legR!: LimbParts;
@@ -121,7 +143,10 @@ export class DancerRig {
     this.matScarf = createCelMaterial({ color: outfit.scarf });
     this.matHeadphones = createCelMaterial({ color: outfit.headphones });
     this.matVisorGlow = new THREE.MeshBasicMaterial({ color: outfit.visorGlow });
+    this.truckHangerMat = createCelMaterial({ color: '#d8e2f0' });
+    this.truckBaseMat = createCelMaterial({ color: '#94a3b8' });
     this.wheelMat = createCelMaterial({ color: deck.wheelColor });
+    this.wheelGlowMat = new THREE.MeshBasicMaterial({ color: deck.wheelColor });
   }
 
   public applyOutfit(outfit: OutfitPreset): void {
@@ -136,46 +161,144 @@ export class DancerRig {
 
   public applyDeck(deck: DeckPreset): void {
     if (this.currentDeckTex) this.currentDeckTex.dispose();
-    this.currentDeckTex = createDeckTopTexture(deck);
+    this.currentDeckTex = createDeckTopTexture(deck, 'clear_center');
     this.deckMat.map = this.currentDeckTex;
     this.deckMat.needsUpdate = true;
     this.wheelMat.color.set(deck.wheelColor);
+    this.wheelGlowMat.color.set(deck.wheelColor);
   }
 
-  public triggerLandingSquash(strength: number): void {
-    this.landSquashVel += strength * 1.4;
+  /**
+   * V4.0 Real-Time 3D Longboard Workshop Applier:
+   * Morphs deck 3D geometry (48" Dancer / 42" Freestyle / 39" Drop-Through Downhill / 44" Surf Pintail),
+   * updates griptape cutout artwork, truck colors/wheelbase, and wheel radius/glow!
+   */
+  public applyBoardConfig(config: BoardConfig): void {
+    const shape = DECK_SHAPES.find((s) => s.id === config.shapeId) ?? DECK_SHAPES[0];
+    const deck = DECK_PRESETS.find((d) => d.id === config.deckId) ?? DECK_PRESETS[0];
+    const truck = TRUCK_STYLES.find((t) => t.id === config.truckId) ?? TRUCK_STYLES[0];
+    const wheel = WHEEL_STYLES.find((w) => w.id === config.wheelId) ?? WHEEL_STYLES[0];
+
+    this.currentDeckLength = shape.lengthM;
+    this.currentDeckY = shape.dropThrough ? DECK_Y - 0.024 : DECK_Y;
+
+    // 1. Rebuild sculpted 3D deck mesh for exact shape silhouette!
+    const newGeo = this.createSculptedDeckGeometry(shape);
+    if (this.deckMesh) {
+      this.boardFrame.remove(this.deckMesh);
+      this.deckMesh.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
+      });
+    }
+    if (this.currentDeckTex) this.currentDeckTex.dispose();
+    this.currentDeckTex = createDeckTopTexture(deck, config.griptapeId);
+    this.deckMat.map = this.currentDeckTex;
+    this.deckMat.needsUpdate = true;
+
+    this.deckMesh = new THREE.Mesh(newGeo, this.deckMat);
+    this.deckMesh.name = 'LongboardDeck';
+    this.deckMesh.position.y = this.currentDeckY;
+    this.deckMesh.castShadow = true;
+    this.deckMesh.receiveShadow = true;
+    addInkOutline(this.deckMesh, 0.009, '#191528');
+    this.boardFrame.add(this.deckMesh);
+
+    // 2. Update trucks wheelbase & anodized colors
+    this.truckHangerMat.color.set(truck.hangerColor);
+    this.truckBaseMat.color.set(truck.baseColor);
+    const wb = shape.lengthM * 0.34;
+    this.frontTruckPivot.position.set(0, DECK_Y - 0.042, -wb);
+    this.rearTruckPivot.position.set(0, DECK_Y - 0.042, wb);
+
+    // 3. Update wheel colors, size scale, & glowing neon bloom material!
+    this.wheelMat.color.set(wheel.color);
+    this.wheelGlowMat.color.set(wheel.color);
+    const rScale = wheel.radius / 0.036;
+    const wScale = wheel.width / 0.048;
+    for (const wMesh of this.wheels) {
+      wMesh.material = wheel.glow ? this.wheelGlowMat : this.wheelMat;
+      wMesh.scale.set(rScale, wScale, rScale);
+    }
   }
 
-  private buildLongboard(deck: DeckPreset): void {
-    // Subdivided twin-tip dancing longboard deck geometry (supports live vertex flex!)
+  public applyRiderAppearance(app: RiderAppearance): void {
+    const outfit = OUTFIT_PRESETS.find((o) => o.id === app.outfitId) ?? OUTFIT_PRESETS[0];
+    this.applyOutfit(outfit);
+
+    if (this.headgearGroups) {
+      (Object.keys(this.headgearGroups) as HeadgearId[]).forEach((k) => {
+        this.headgearGroups[k].visible = k === app.headgearId;
+      });
+    }
+
+    this.activeVisorStyle = app.visorId;
+    if (this.cyberBarMesh) {
+      this.cyberBarMesh.visible = app.visorId === 'cyber_bar';
+      this.leftEye.visible = app.visorId !== 'cyber_bar';
+      this.rightEye.visible = app.visorId !== 'cyber_bar';
+    }
+
+    this.applyBackgear(app.backgearId);
+  }
+
+  private applyBackgear(id: BackgearId): void {
+    this.scarfRoot.visible = id === 'scarf';
+    this.backpackGroup.visible = id === 'board_pack';
+  }
+
+  private createSculptedDeckGeometry(shape: DeckShapeDef): THREE.BoxGeometry {
     const segZ = 20;
     const segX = 4;
-    const geo = new THREE.BoxGeometry(DECK_WIDTH, 0.018, DECK_LENGTH, segX, 1, segZ);
+    const geo = new THREE.BoxGeometry(shape.widthM, 0.018, shape.lengthM, segX, 1, segZ);
     const pos = geo.attributes.position;
 
     for (let i = 0; i < pos.count; i++) {
       let x = pos.getX(i);
       let y = pos.getY(i);
       const z = pos.getZ(i);
-      const zn = z / (DECK_LENGTH * 0.5); // -1 (nose) to +1 (tail)
+      const zn = z / (shape.lengthM * 0.5); // -1 (nose) to +1 (tail)
       const az = Math.abs(zn);
 
-      // Symmetrical twin-tip taper & wheel cutouts
       let widthScale = 1.0;
-      if (az > 0.68) {
-        const t = (az - 0.68) / 0.32;
-        widthScale = Math.max(0.32, Math.cos(t * Math.PI * 0.48));
-      } else if (az > 0.52 && az < 0.68) {
-        // Subtle dancing longboard wheel-well flare
-        widthScale = 0.94;
+      if (shape.pintail) {
+        // Classic 44" Surf Pintail: wide surf nose (-0.3) tapering elegantly to a sharp tail (+1)!
+        if (zn < -0.55) {
+          const t = (-zn - 0.55) / 0.45;
+          widthScale = Math.max(0.24, Math.cos(t * Math.PI * 0.48));
+        } else if (zn > 0.15) {
+          const t = (zn - 0.15) / 0.85;
+          widthScale = Math.max(0.14, 1 - t * t * 0.86);
+        }
+      } else if (shape.dropThrough) {
+        // 39" Downhill Drop-Through: aggressive deep wheel cutouts + narrow aerodynamic waist!
+        if (az > 0.78) {
+          const t = (az - 0.78) / 0.22;
+          widthScale = Math.max(0.42, 1 - t * 0.58);
+        } else if (az > 0.54 && az <= 0.78) {
+          widthScale = 0.66; // deep drop-through cutout neck!
+        } else {
+          widthScale = 0.94 + Math.cos(zn * Math.PI) * 0.06;
+        }
+      } else {
+        // Twin-Tip Dancer / Freestyle High-Kick symmetrical taper & wheel-well flare
+        if (az > 0.68) {
+          const t = (az - 0.68) / 0.32;
+          widthScale = Math.max(0.32, Math.cos(t * Math.PI * 0.48));
+        } else if (az > 0.52 && az < 0.68) {
+          widthScale = 0.92;
+        }
       }
       x *= widthScale;
 
-      // Subtle concave across width + upturned twin-tip kicktails at nose & tail!
-      const concave = Math.pow(Math.abs(x) / (DECK_WIDTH * 0.5), 2) * 0.008;
-      const kick = az > 0.72 ? Math.pow((az - 0.72) / 0.28, 1.8) * 0.045 : 0;
-      // Gentle natural camber arch in middle (flexes downward under weight)
-      const camber = Math.cos(zn * Math.PI * 0.5) * 0.012;
+      const concave = Math.pow(Math.abs(x) / (shape.widthM * 0.5), 2) * (shape.dropThrough ? 0.014 : 0.008);
+      const kickStart = shape.pintail ? 0.8 : 0.72;
+      const kick =
+        az > kickStart && (!shape.pintail || zn > 0)
+          ? Math.pow((az - kickStart) / (1 - kickStart), 1.8) * shape.kickHeight
+          : 0;
+      const camber = shape.dropThrough
+        ? -Math.cos(zn * Math.PI * 0.5) * 0.012 // dropped racing rocker!
+        : Math.cos(zn * Math.PI * 0.5) * 0.012;
       y += concave + kick + camber;
 
       pos.setXYZ(i, x, y, z);
@@ -183,8 +306,20 @@ export class DancerRig {
     geo.computeVertexNormals();
     this.deckBasePositions = new Float32Array(pos.array.length);
     this.deckBasePositions.set(pos.array as Float32Array);
+    return geo;
+  }
 
-    this.currentDeckTex = createDeckTopTexture(deck);
+  public triggerLandingSquash(strength: number): void {
+    this.landSquashVel += strength * 1.4;
+  }
+
+  private buildLongboard(deck: DeckPreset): void {
+    const defaultShape = DECK_SHAPES[0];
+    this.currentDeckLength = defaultShape.lengthM;
+    this.currentDeckY = DECK_Y;
+    const geo = this.createSculptedDeckGeometry(defaultShape);
+
+    this.currentDeckTex = createDeckTopTexture(deck, 'clear_center');
     this.deckMat = createCelMaterial({
       color: 0xffffff,
       map: this.currentDeckTex,
@@ -198,16 +333,20 @@ export class DancerRig {
     addInkOutline(this.deckMesh, 0.009, '#191528');
     this.boardFrame.add(this.deckMesh);
 
-    // Reverse-kingpin trucks & 72mm longboard wheels
-    const truckMat = createCelMaterial({ color: '#d8e0ef' });
     const buildTruck = (zPos: number, pivot: THREE.Group) => {
       pivot.position.set(0, DECK_Y - 0.042, zPos);
 
-      const baseplate = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.025, 0.085), truckMat);
+      const baseplate = new THREE.Mesh(
+        new THREE.BoxGeometry(0.065, 0.025, 0.085),
+        this.truckBaseMat
+      );
       baseplate.position.y = 0.022;
       pivot.add(baseplate);
 
-      const hanger = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.24, 10), truckMat);
+      const hanger = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.014, 0.014, 0.24, 10),
+        this.truckHangerMat
+      );
       hanger.rotation.z = Math.PI / 2;
       hanger.position.y = -0.016;
       addInkOutline(hanger, 0.005, '#191528');
@@ -223,7 +362,6 @@ export class DancerRig {
         wheel.castShadow = true;
         addInkOutline(wheel, 0.007, '#191528');
 
-        // Wheel hub dot so rotation is visibly crisp!
         const hub = new THREE.Mesh(
           new THREE.BoxGeometry(0.052, 0.022, 0.012),
           this.matHoodieAccent
@@ -280,7 +418,8 @@ export class DancerRig {
     addInkOutline(hoodBack, 0.012);
     this.torso.add(hoodBack);
 
-    // --- Flowing Animated Sakura Scarf (4 linked wind-reactive segments!) ---
+    // --- Backgear A: Flowing Animated Sakura Scarf ---
+    this.torso.add(this.scarfRoot);
     const scarfCollar = new THREE.Mesh(
       new THREE.TorusGeometry(0.125, 0.042, 8, 16),
       this.matScarf
@@ -288,9 +427,9 @@ export class DancerRig {
     scarfCollar.rotation.x = Math.PI / 2;
     scarfCollar.position.set(0, 0.46, 0);
     addInkOutline(scarfCollar, 0.009);
-    this.torso.add(scarfCollar);
+    this.scarfRoot.add(scarfCollar);
 
-    let prevScarfParent: THREE.Object3D = this.torso;
+    let prevScarfParent: THREE.Object3D = this.scarfRoot;
     for (let i = 0; i < 4; i++) {
       const segGroup = new THREE.Group();
       segGroup.position.set(i === 0 ? 0.04 : 0, i === 0 ? 0.44 : 0, i === 0 ? 0.11 : 0.14);
@@ -307,7 +446,25 @@ export class DancerRig {
       prevScarfParent = segGroup;
     }
 
-    // --- Head (Shopify-Skate-inspired stylized anime helmet/beanie + glowing eyes + cat/antenna headphones!) ---
+    // --- Backgear B: Streetwear Skate Backpack ---
+    this.backpackGroup.visible = false;
+    const packBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.31, 0.13),
+      this.matScarf
+    );
+    packBody.position.set(0, 0.25, 0.175);
+    packBody.castShadow = true;
+    addInkOutline(packBody, 0.01);
+    const packPocket = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 0.13, 0.05),
+      this.matHoodieAccent
+    );
+    packPocket.position.set(0, 0.17, 0.245);
+    addInkOutline(packPocket, 0.007);
+    this.backpackGroup.add(packBody, packPocket);
+    this.torso.add(this.backpackGroup);
+
+    // --- Head + 4 Swappable Headgear Styles & 3 Visor Styles ---
     this.head.position.set(0, 0.56, 0);
     this.torso.add(this.head);
 
@@ -318,15 +475,22 @@ export class DancerRig {
     addInkOutline(headMesh, 0.015);
     this.head.add(headMesh);
 
-    // Face screen visor (front is -Z)
     const visor = new THREE.Mesh(
-      new THREE.SphereGeometry(0.142, 14, 12, Math.PI * 0.65, Math.PI * 0.7, Math.PI * 0.3, Math.PI * 0.42),
+      new THREE.SphereGeometry(
+        0.142,
+        14,
+        12,
+        Math.PI * 0.65,
+        Math.PI * 0.7,
+        Math.PI * 0.3,
+        Math.PI * 0.42
+      ),
       darkVisorMat
     );
     visor.position.set(0, 0.09, -0.035);
     this.head.add(visor);
 
-    // Expressive glowing anime pill eyes
+    // Pill / Happy Eyes + Cyber Bar Visor
     const eyeGeo = new THREE.CapsuleGeometry(0.016, 0.024, 4, 8);
     this.leftEye = new THREE.Mesh(eyeGeo, this.matVisorGlow);
     this.leftEye.position.set(-0.048, 0.102, -0.162);
@@ -336,28 +500,104 @@ export class DancerRig {
     this.rightEye.position.set(0.048, 0.102, -0.162);
     this.head.add(this.rightEye);
 
-    // Streetwear over-ear headphones + cute anime twin ear-fins
+    this.cyberBarMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.17, 0.026, 0.024),
+      this.matVisorGlow
+    );
+    this.cyberBarMesh.position.set(0, 0.105, -0.164);
+    this.cyberBarMesh.visible = false;
+    this.head.add(this.cyberBarMesh);
+
+    // Headgear 1: Cat-Ear Headphones Helmet (default)
+    const catHelmet = new THREE.Group();
     const band = new THREE.Mesh(
       new THREE.TorusGeometry(0.175, 0.024, 8, 18, Math.PI),
       this.matHoodieAccent
     );
     band.position.y = 0.11;
     addInkOutline(band, 0.007);
-    this.head.add(band);
-
+    catHelmet.add(band);
     for (const side of [-1, 1]) {
-      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.045, 14), this.matHoodie);
+      const cup = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.062, 0.062, 0.045, 14),
+        this.matHoodie
+      );
       cup.rotation.z = Math.PI / 2;
       cup.position.set(side * 0.172, 0.105, 0);
       addInkOutline(cup, 0.008);
-      this.head.add(cup);
+      catHelmet.add(cup);
 
       const antenna = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.12, 8), this.matScarf);
       antenna.position.set(side * 0.135, 0.255, 0.02);
       antenna.rotation.z = -side * 0.25;
       addInkOutline(antenna, 0.006);
-      this.head.add(antenna);
+      catHelmet.add(antenna);
     }
+
+    // Headgear 2: Cozy Streetwear Knit Beanie
+    const beanie = new THREE.Group();
+    beanie.visible = false;
+    const beanieCrown = new THREE.Mesh(
+      new THREE.SphereGeometry(0.175, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      this.matScarf
+    );
+    beanieCrown.position.y = 0.135;
+    addInkOutline(beanieCrown, 0.012);
+    const beanieCuff = new THREE.Mesh(
+      new THREE.TorusGeometry(0.168, 0.036, 8, 18),
+      this.matHoodieAccent
+    );
+    beanieCuff.rotation.x = Math.PI / 2;
+    beanieCuff.position.y = 0.155;
+    addInkOutline(beanieCuff, 0.008);
+    const pom = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 8), this.matHoodieAccent);
+    pom.position.y = 0.315;
+    addInkOutline(pom, 0.007);
+    beanie.add(beanieCrown, beanieCuff, pom);
+
+    // Headgear 3: Backward Streetwear Cap
+    const cap = new THREE.Group();
+    cap.visible = false;
+    const capDome = new THREE.Mesh(
+      new THREE.SphereGeometry(0.174, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      this.matHoodie
+    );
+    capDome.position.y = 0.125;
+    addInkOutline(capDome, 0.01);
+    const capBrim = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 0.022, 0.16),
+      this.matScarf
+    );
+    capBrim.position.set(0, 0.14, 0.175); // backward facing brim!
+    capBrim.rotation.x = 0.14;
+    addInkOutline(capBrim, 0.007);
+    cap.add(capDome, capBrim);
+
+    // Headgear 4: Twin Sakura Hair-Ribbons
+    const ribbons = new THREE.Group();
+    ribbons.visible = false;
+    const hairBand = new THREE.Mesh(
+      new THREE.TorusGeometry(0.17, 0.02, 8, 18, Math.PI),
+      this.matScarf
+    );
+    hairBand.position.y = 0.115;
+    ribbons.add(hairBand);
+    for (const side of [-1, 1]) {
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.24, 0.02), this.matScarf);
+      tail.position.set(side * 0.16, 0.06, 0.12);
+      tail.rotation.z = side * 0.35;
+      tail.rotation.x = 0.28;
+      addInkOutline(tail, 0.007);
+      ribbons.add(tail);
+    }
+
+    this.headgearGroups = {
+      cat_helmet: catHelmet,
+      beanie,
+      cap,
+      sakura_ribbons: ribbons,
+    };
+    this.head.add(catHelmet, beanie, cap, ribbons);
 
     // --- Two-Bone IK Limbs ---
     this.legL = this.createLegLimb(soleMat);
@@ -545,11 +785,11 @@ export class DancerRig {
     const pos = this.deckMesh.geometry.attributes.position;
     const base = this.deckBasePositions;
     const maxDip = flex * 0.036;
+    const halfLen = this.currentDeckLength * 0.5;
     for (let i = 0; i < pos.count; i++) {
       const bz = base[i * 3 + 2];
       const by = base[i * 3 + 1];
-      const zn = bz / (DECK_LENGTH * 0.5);
-      // Flexes downward smoothly between front/rear trucks (|zn| < 0.72)
+      const zn = bz / halfLen;
       const weight = Math.max(0, Math.cos((zn / 0.75) * Math.PI * 0.5));
       pos.setY(i, by - maxDip * weight * weight);
     }
@@ -689,7 +929,7 @@ export class DancerRig {
     let headLookBackYaw = 0;
 
     // Default surfboard/longboard stance targets in rider local space (Y measured from road = 0)
-    const footYBase = DECK_Y + 0.012 - sim.deckFlex * 0.022;
+    const footYBase = this.currentDeckY + 0.012 - sim.deckFlex * 0.022;
     this.vFootL.set(0.015 * stanceSign, footYBase, -0.27); // Front foot near nose
     this.vFootR.set(-0.015 * stanceSign, footYBase, 0.27); // Back foot near tail
 
@@ -1085,13 +1325,17 @@ export class DancerRig {
     this.head.rotation.order = 'YXZ';
     this.head.rotation.set(0.08, -torsoYaw * 0.85 - sim.lean * 0.28 + headLookBackYaw, -torsoLeanZ * 0.4);
 
-    // Periodic cute anime blink
+    // Periodic cute anime blink (adapts to pill_eyes vs happy_arcs!)
     this.blinkTimer -= dt;
     if (this.blinkTimer <= 0) this.blinkTimer = 2.4 + Math.random() * 2.5;
     const blinking = this.blinkTimer < 0.11;
-    const eyeScaleY = blinking ? 0.15 : 1.0;
-    this.leftEye.scale.y = eyeScaleY;
-    this.rightEye.scale.y = eyeScaleY;
+    if (this.activeVisorStyle === 'happy_arcs') {
+      this.leftEye.scale.set(1.45, blinking ? 0.14 : 0.45, 1);
+      this.rightEye.scale.set(1.45, blinking ? 0.14 : 0.45, 1);
+    } else {
+      this.leftEye.scale.set(1, blinking ? 0.15 : 1.0, 1);
+      this.rightEye.scale.set(1, blinking ? 0.15 : 1.0, 1);
+    }
 
     // 7. Wind-fluttering coastal sakura scarf physics
     const windSpeed = 8 + sim.speed * 0.7;

@@ -6,7 +6,15 @@ import {
   sampleBiome,
   type BiomeSample,
 } from '../world/BiomeSystem';
-import { SAFE_LATERAL_LIMIT, sampleTrack, trackToWorld, type TrackSample } from './TrackSpline';
+import {
+  getActiveLapLength,
+  isCircuitMode,
+  SAFE_LATERAL_LIMIT,
+  sampleTrack,
+  trackToWorld,
+  wrapTrackS,
+  type TrackSample,
+} from './TrackSpline';
 import {
   evaluateRailPoint,
   findRailSnapCandidate,
@@ -40,6 +48,8 @@ export interface SimCallbacks {
   onPowerupCollect?: (kind: PowerupKind) => void;
   onNitroStart?: () => void;
   onBulletTimeStart?: () => void;
+  // V4.0 Circuit & Combat callbacks
+  onLapComplete?: (completedLap: number) => void;
 }
 
 /**
@@ -54,6 +64,16 @@ export class LongboardSim {
   public lateral = 0.6;
   public speed = 12.2; // m/s
   public headingOffset = 0;
+  public gradePct = -5.0; // + uphill %, - downhill %
+  public currentLap = 1;
+
+  // V4.0 Board Shape Stat Multipliers (from Longboard Workshop!)
+  public boardSpeedMult = 1.0;
+  public boardPumpMult = 1.0;
+
+  // V4.0 Combat trap debuff timers
+  public externalSandTimer = 0;
+  public stumbleTimer = 0;
 
   // Live Biome Physics & Palette Sample
   public readonly biome: BiomeSample = createBiomeSample();
@@ -165,6 +185,10 @@ export class LongboardSim {
     this.lateral = 0.6;
     this.speed = 12.2;
     this.headingOffset = 0;
+    this.gradePct = -5.0;
+    this.currentLap = 1;
+    this.externalSandTimer = 0;
+    this.stumbleTimer = 0;
     this.lean = 0;
     this.leanVel = 0;
     this.deckFlex = 0;
@@ -323,6 +347,33 @@ export class LongboardSim {
     return true;
   }
 
+  public setBoardStats(speedMult: number, pumpMult: number): void {
+    this.boardSpeedMult = speedMult;
+    this.boardPumpMult = pumpMult;
+  }
+
+  public applyStumble(speedDrop = 4.2): void {
+    this.stumbleTimer = 0.55;
+    this.speed = Math.max(5.5, this.speed - speedDrop);
+    this.deckFlexVel += 3.8;
+  }
+
+  public applyEmpShock(): void {
+    if (this.hasShield) {
+      this.hasShield = false;
+      return;
+    }
+    this.speed = Math.max(6.2, this.speed - 5.2);
+    this.nitroEnergy = Math.max(0, this.nitroEnergy - 28);
+    if (this.isGrinding) this.popOffRail(3.2);
+    this.deckFlexVel += 4.5;
+  }
+
+  public applySandTrap(duration = 1.8): void {
+    if (this.nitroActive || this.hasShield) return;
+    this.externalSandTimer = Math.max(this.externalSandTimer, duration);
+  }
+
   public triggerFlexImpulse(amount: number): void {
     this.deckFlexVel += amount;
   }
@@ -393,6 +444,14 @@ export class LongboardSim {
   ): void {
     sampleTrack(this.s, this.trackSample);
     sampleBiome(this.s, this.biome);
+    this.gradePct = this.trackSample.grade * 100;
+
+    if (this.externalSandTimer > 0) {
+      this.externalSandTimer = Math.max(0, this.externalSandTimer - dt);
+    }
+    if (this.stumbleTimer > 0) {
+      this.stumbleTimer = Math.max(0, this.stumbleTimer - dt);
+    }
 
     if (this.biome.primaryId !== this.lastBiomeId) {
       this.lastBiomeId = this.biome.primaryId;
@@ -497,12 +556,16 @@ export class LongboardSim {
         this.trackSample.tangent.z
       );
       this.s += (this.speed * dt) / Math.max(0.5, arcRate);
+      this.checkLapProgress();
 
-      if (this.s >= this.activeRail.sStart + this.activeRail.length) {
-        // Reached end of rail -> clean celebratory launch off lip!
+      const wrappedS = wrapTrackS(this.s);
+      if (
+        wrappedS >= this.activeRail.sStart + this.activeRail.length ||
+        wrappedS < this.activeRail.sStart - 2.0
+      ) {
         this.popOffRail(Math.max(5.4, this.speed * 0.31));
       } else {
-        const pt = evaluateRailPoint(this.activeRail, this.s);
+        const pt = evaluateRailPoint(this.activeRail, wrappedS);
         this.lateral = pt.lateral;
         this.airHeight = pt.height;
         const railHeading = Math.atan2(
@@ -512,7 +575,6 @@ export class LongboardSim {
         this.headingOffset += (railHeading - this.headingOffset) * Math.min(1, dt * 16);
         this.rampPitch += (Math.atan(pt.slopeDyDs) - this.rampPitch) * Math.min(1, dt * 16);
 
-        // Allow collecting powerups & petals while grinding!
         this.checkCollections();
       }
 
@@ -530,7 +592,7 @@ export class LongboardSim {
       this.smashedBoulderIds,
       this.collectedPowerupIds
     );
-    this.onSand = interact.onSand;
+    this.onSand = interact.onSand || this.externalSandTimer > 0;
     this.onIce = interact.onIce;
 
     // Powerup orb pickup
@@ -619,11 +681,16 @@ export class LongboardSim {
         this.pumpCooldown <= 0
       ) {
         const boost = Math.min(1.0, this.carveHoldTime * 1.15);
-        this.speed = Math.min(24.5, this.speed + 1.5 * boost);
+        // Uphill pumping gets an extra tactile boost + Pintail Surf board bonus!
+        const uphillBonus = this.trackSample.grade > 0.01 ? 1.38 : 1.0;
+        this.speed = Math.min(
+          25.5 * this.boardSpeedMult,
+          this.speed + 1.65 * boost * this.boardPumpMult * uphillBonus
+        );
         this.pumpCharge = Math.min(1.0, this.pumpCharge + 0.36 * boost);
         this.addNitro(7.5 * boost);
         this.deckFlexVel += 3.2 * boost;
-        this.pumpCooldown = 0.32;
+        this.pumpCooldown = 0.3;
         this.carveHoldTime = 0;
         this.callbacks.onPumpBoost?.(boost);
       } else {
@@ -635,24 +702,25 @@ export class LongboardSim {
     }
     this.pumpCharge = Math.max(0, this.pumpCharge - dt * 0.16);
 
-    // 5. Pushing & Footbraking
+    // 5. Pushing & Footbraking (pushing shines on real uphill climbs!)
     const canPush =
       input.push &&
       !input.brake &&
       !this.isSliding &&
       !this.isRampAir &&
       !isTrickActive &&
-      this.speed < 22.0;
+      this.speed < 22.8 * this.boardSpeedMult;
     if (canPush) {
       const prevPhase = this.pushPhase;
       this.isPushing = true;
-      this.pushPhase = (this.pushPhase + dt * 1.65) % 1.0;
+      this.pushPhase = (this.pushPhase + dt * 1.75) % 1.0;
       if (prevPhase < 0.38 && this.pushPhase >= 0.38) {
-        this.speed = Math.min(23.5, this.speed + 2.2);
+        const climbKick = this.trackSample.grade > 0.01 ? 2.8 : 2.2;
+        this.speed = Math.min(24.5 * this.boardSpeedMult, this.speed + climbKick);
         this.deckFlexVel += 2.6;
         this.callbacks.onPushKick?.();
       }
-      this.speed += 1.6 * dt;
+      this.speed += (this.trackSample.grade > 0.01 ? 2.6 : 1.7) * dt;
     } else {
       this.isPushing = false;
       this.pushPhase = THREE.MathUtils.lerp(this.pushPhase, 0, Math.min(1, dt * 8));
@@ -660,34 +728,54 @@ export class LongboardSim {
 
     this.isBraking = input.brake && !isTrickActive && !this.isSliding && !this.isRampAir;
 
-    // 6. Longitudinal downhill velocity dynamics (with Biome slopeMult, Sand drag, Ice glide, & Nitro Boost!)
-    const downhillAccel = this.isRampAir
+    // 6. V4.0 Real Uphill & Downhill Gravity + Board Shape Stat Dynamics!
+    const grade = this.trackSample.grade; // + uphill, - downhill
+    const slopeAccel = this.isRampAir
       ? 0.12
-      : 9.81 * Math.max(0, -this.trackSample.grade) * 1.18 * this.biome.slopeMult;
-    const nitroAccel = this.nitroActive ? 14.5 : 0;
+      : grade < 0
+      ? 9.81 * -grade * 1.24 * this.biome.slopeMult
+      : -9.81 * grade * (this.nitroActive ? 0.25 : 0.72); // real climb resistance!
+    const nitroAccel = this.nitroActive ? 15.2 * this.boardSpeedMult : 0;
     const sandDrag = this.onSand && !this.nitroActive ? 5.2 : 0;
-    const wallAccel = this.isWallCarving ? 1.8 : 0;
+    const wallAccel = this.isWallCarving ? 2.0 : 0;
     const rollingDrag = this.isRampAir
       ? 0.02
-      : (0.092 + Math.abs(this.lean) * 0.04) * this.biome.dragMult * (this.onIce ? 0.55 : 1.0);
-    const airDrag = 0.002 * this.speed * this.speed * (this.nitroActive ? 0.45 : 1.0);
-    // Ice makes Coleman slides super long & low-decel!
-    const slideDecel = this.isSliding ? (this.onIce || this.biome.primaryId === 'snow' ? 1.85 : 4.5) : 0;
+      : (0.088 + Math.abs(this.lean) * 0.038) * this.biome.dragMult * (this.onIce ? 0.55 : 1.0);
+    const airDrag =
+      (0.002 / Math.max(0.9, this.boardSpeedMult)) *
+      this.speed *
+      this.speed *
+      (this.nitroActive ? 0.42 : 1.0);
+    const slideDecel = this.isSliding
+      ? this.onIce || this.biome.primaryId === 'snow'
+        ? 1.85
+        : 4.5
+      : 0;
     const brakeDecel = this.isBraking ? 9.8 : 0;
 
     this.speed +=
-      (downhillAccel + nitroAccel + wallAccel - rollingDrag - airDrag - sandDrag - brakeDecel - slideDecel) *
+      (slopeAccel +
+        nitroAccel +
+        wallAccel -
+        rollingDrag -
+        airDrag -
+        sandDrag -
+        brakeDecel -
+        slideDecel) *
       dt;
 
-    const maxSpeed = this.nitroActive
-      ? 28.5
+    const baseMax = this.nitroActive
+      ? 29.0
       : this.biome.primaryId === 'canyon' || this.biome.primaryId === 'snow'
-      ? 25.5
-      : 23.5;
+      ? 25.8
+      : 23.8;
+    const maxSpeed = baseMax * this.boardSpeedMult;
     const minCruise = this.isBraking
       ? 0.0
       : this.onSand && !this.nitroActive
-      ? 5.8
+      ? 5.6
+      : grade > 0.025 && !this.nitroActive
+      ? 6.4 // steeper climbs demand Pumping (A/D), Pushing (W), Turbo Pads or Nitro (E)!
       : this.isSliding
       ? 6.5
       : 8.8;
@@ -731,6 +819,7 @@ export class LongboardSim {
     );
     this.s += forwardStep / Math.max(0.5, arcRate);
     this.lateral += lateralStep;
+    this.checkLapProgress();
 
     // Check Banked Wall on left edge BEFORE clamping left guardrail!
     const wallHit = !this.isRampAir ? sampleBankedWallAt(this.s, this.lateral) : null;
@@ -894,18 +983,36 @@ export class LongboardSim {
     this.syncWorldPose();
   }
 
+  private checkLapProgress(): void {
+    if (!isCircuitMode()) return;
+    const lapLen = getActiveLapLength();
+    const newLap = Math.floor(this.s / lapLen) + 1;
+    if (newLap > this.currentLap) {
+      const completed = this.currentLap;
+      this.currentLap = newLap;
+      // Refresh circuit obstacles, powerups, and petal ribbons for the fresh lap!
+      this.smashedBoulderIds.clear();
+      this.collectedPowerupIds.clear();
+      this.collectedOrbIds.clear();
+      this.lineCounts.clear();
+      this.lastTurboPadId = -1;
+      this.callbacks.onLapComplete?.(completed);
+    }
+  }
+
   private checkCollections(): void {
     const magnetOn = this.magnetTimer > 0;
     const dsLim = magnetOn ? 9.5 : 1.9;
     const dlLim = magnetOn ? 7.8 : 1.5;
     const dhLim = magnetOn ? 6.2 : 1.9;
 
-    const lineIdx = Math.floor((this.s - 35) / 92);
+    const sRef = wrapTrackS(this.s);
+    const lineIdx = Math.floor((sRef - 35) / 92);
     for (let li = Math.max(0, lineIdx); li <= lineIdx + 1; li++) {
       const orbs = getPetalLineForSegment(li);
       for (const orb of orbs) {
         if (this.collectedOrbIds.has(orb.id)) continue;
-        const ds = Math.abs(this.s - orb.s);
+        const ds = Math.abs(sRef - orb.s);
         const dl = Math.abs(this.lateral - orb.lateral);
         const dh = Math.abs(this.airHeight + 0.85 - orb.heightOffset);
         if (ds < dsLim && dl < dlLim && dh < dhLim) {
@@ -917,7 +1024,7 @@ export class LongboardSim {
           this.lineCounts.set(orb.lineId, nextCount);
           const lineDone = nextCount >= orb.lineSize;
           if (lineDone) {
-            this.speed = Math.min(28.5, this.speed + 2.0);
+            this.speed = Math.min(29.0 * this.boardSpeedMult, this.speed + 2.0);
             this.addNitro(16);
           }
           this.callbacks.onPetalCollect?.(orb, lineDone);

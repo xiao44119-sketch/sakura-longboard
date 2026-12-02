@@ -74,6 +74,7 @@ export class FlowStateMachine {
   public bestMultiplier = 1;
   public comboTimer = 0;
   public totalScore = 0;
+  public bestLineScore = 0;
   public linesCompleted = 0;
   public lastBeatRating: BeatRating = 'NONE';
   private chainNames: string[] = [];
@@ -109,6 +110,7 @@ export class FlowStateMachine {
     this.bestMultiplier = 1;
     this.comboTimer = 0;
     this.totalScore = 0;
+    this.bestLineScore = 0;
     this.linesCompleted = 0;
     this.lastBeatRating = 'NONE';
     this.chainNames = [];
@@ -137,7 +139,12 @@ export class FlowStateMachine {
     this.requestTrick(first, false);
   }
 
-  public requestTrick(trickId: TrickId, isRampAir = false): void {
+  public requestTrick(
+    trickId: TrickId,
+    isRampAir = false,
+    extraScoreMult = 1.0,
+    speedMult = 1.0
+  ): void {
     if (trickId === 'manual') return;
 
     if (this.activeTrick && this.activeTrick !== 'manual') {
@@ -147,14 +154,19 @@ export class FlowStateMachine {
       return;
     }
 
-    this.startTrick(trickId, isRampAir);
+    this.startTrick(trickId, isRampAir, extraScoreMult, speedMult);
   }
 
-  private startTrick(trickId: TrickId, isRampAir: boolean): void {
+  private startTrick(
+    trickId: TrickId,
+    isRampAir: boolean,
+    extraScoreMult = 1.0,
+    speedMult = 1.0
+  ): void {
     const def = TRICK_DEFS[trickId];
     this.activeTrick = trickId;
     this.trickElapsed = 0;
-    this.trickDuration = def.duration;
+    this.trickDuration = def.duration / Math.max(0.75, speedMult);
     this.trickProgress = 0;
     this.bufferedTrick = null;
     this.stanceFlippedThisTrick = false;
@@ -167,7 +179,14 @@ export class FlowStateMachine {
     const fakieMult = this.isSwitch ? 1.3 : 1.0;
     const airBonus = isRampAir && Boolean(def.airFriendly);
     const airMult = airBonus ? 1.6 : 1.0;
-    const points = Math.round(def.baseScore * ratingMult * fakieMult * airMult * (isFresh ? 1.0 : 0.72));
+    const points = Math.round(
+      def.baseScore *
+        ratingMult *
+        fakieMult *
+        airMult *
+        extraScoreMult *
+        (isFresh ? 1.0 : 0.72)
+    );
 
     if (this.comboTimer > 0) {
       this.comboMultiplier = Math.min(
@@ -278,6 +297,7 @@ export class FlowStateMachine {
       const mult = this.comboMultiplier;
       const count = this.chainNames.length;
       this.totalScore += banked;
+      this.bestLineScore = Math.max(this.bestLineScore, banked);
       this.comboScore = 0;
       this.comboMultiplier = 1;
       this.comboTimer = 0;

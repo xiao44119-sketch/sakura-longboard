@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { hudBridge } from '../engine/hudBridge';
+import { STAGE_DEFS, STAGE_ORDER } from '../engine/physics/StageRegistry';
 import {
   BIOME_DEFS,
   BIOME_ORDER,
+  COMBAT_ITEM_DEFS,
   DANCING_TRICKS,
   FREESTYLE_TRICKS,
   TRICK_DEFS,
   type BiomeId,
   type CameraMode,
+  type GameMode,
+  type StageId,
   type TrickId,
 } from '../engine/types';
 import { useGameStore } from '../store/gameStore';
@@ -17,7 +21,11 @@ interface HudOverlayProps {
   onTriggerLine: () => void;
   onTriggerBail: () => void;
   onActivateSkill: () => void;
+  onUseItem: () => void;
   onWarpBiome: (biomeId: BiomeId) => void;
+  onSelectStage: (stageId: StageId, mode?: GameMode) => void;
+  onExportGhost: (stageId: StageId) => string | null;
+  onImportGhost: (code: string) => { ok: boolean; stageId?: StageId; timeSec?: number };
   onManualHold: (active: boolean) => void;
   onSlideHold: (active: boolean) => void;
   onResume: () => void;
@@ -31,30 +39,35 @@ const CAM_LABELS: Record<CameraMode, string> = {
   extreme: '🎢 极速',
 };
 
-// Precomputed radial anime speed line rays around screen perimeter (zero runtime layout cost!)
 const SPEED_RAYS = Array.from({ length: 28 }, (_, i) => {
   const angle = (i / 28) * Math.PI * 2 + (i % 2 === 0 ? 0.04 : -0.03);
   const inner = 34 + (i % 3) * 5;
   const outer = 68;
-  const x1 = 50 + Math.cos(angle) * inner;
-  const y1 = 50 + Math.sin(angle) * inner;
-  const x2 = 50 + Math.cos(angle) * outer;
-  const y2 = 50 + Math.sin(angle) * outer;
-  return { x1, y1, x2, y2, w: i % 3 === 0 ? 0.55 : 0.32 };
+  return {
+    x1: 50 + Math.cos(angle) * inner,
+    y1: 50 + Math.sin(angle) * inner,
+    x2: 50 + Math.cos(angle) * outer,
+    y2: 50 + Math.sin(angle) * outer,
+    w: i % 3 === 0 ? 0.55 : 0.32,
+  };
 });
 
-/**
- * V3.0 Ultra-Clean Minimal Cinema HUD:
- * - Preserves unobstructed skater view: Top-center slim Score + Biome + 4px Nitro strip + AT MOST ONE tiny whisper tag underneath!
- * - Radial Anime Speed Lines & Bullet-Time vignette driven via direct DOM refs at 60fps (zero React re-renders).
- * - Full Trick Dock, Biome Teleport Warps & Settings stay hidden until Tab/Esc or full Brake Stop!
- */
+function fmtTime(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const r = sec - m * 60;
+  return `${String(m).padStart(2, '0')}:${r.toFixed(2).padStart(5, '0')}`;
+}
+
 export function HudOverlay({
   onTriggerTrick,
   onTriggerLine,
   onTriggerBail,
   onActivateSkill,
+  onUseItem,
   onWarpBiome,
+  onSelectStage,
+  onExportGhost,
+  onImportGhost,
   onManualHold,
   onSlideHold,
   onResume,
@@ -63,24 +76,33 @@ export function HudOverlay({
   const bestScore = useGameStore((s) => s.bestScore);
   const cameraMode = useGameStore((s) => s.cameraMode);
   const gameMode = useGameStore((s) => s.gameMode);
+  const stageId = useGameStore((s) => s.stageId);
+  const controlStyle = useGameStore((s) => s.controlStyle);
   const qualityMode = useGameStore((s) => s.qualityMode);
   const dockTab = useGameStore((s) => s.dockTab);
   const panelOpen = useGameStore((s) => s.panelOpen);
   const muted = useGameStore((s) => s.muted);
   const bgmEnabled = useGameStore((s) => s.bgmEnabled);
+  const roomCode = useGameStore((s) => s.roomCode);
+  const roomPeers = useGameStore((s) => s.roomPeers);
   const lastCallout = useGameStore((s) => s.lastCallout);
   const challengeResult = useGameStore((s) => s.challengeResult);
+  const raceResult = useGameStore((s) => s.raceResult);
 
   const cycleCameraMode = useGameStore((s) => s.cycleCameraMode);
   const setGameMode = useGameStore((s) => s.setGameMode);
+  const toggleControlStyle = useGameStore((s) => s.toggleControlStyle);
   const toggleQualityMode = useGameStore((s) => s.toggleQualityMode);
   const setDockTab = useGameStore((s) => s.setDockTab);
   const togglePanelOpen = useGameStore((s) => s.togglePanelOpen);
   const toggleMuted = useGameStore((s) => s.toggleMuted);
   const toggleBgm = useGameStore((s) => s.toggleBgm);
   const setCustomizerOpen = useGameStore((s) => s.setCustomizerOpen);
+  const setRoomModalOpen = useGameStore((s) => s.setRoomModalOpen);
 
   const [showCallout, setShowCallout] = useState(false);
+  const [ghostCopyMsg, setGhostCopyMsg] = useState('');
+  const [ghostImportStr, setGhostImportStr] = useState('');
 
   useEffect(() => {
     if (!lastCallout) return;
@@ -89,24 +111,29 @@ export function HudOverlay({
     return () => window.clearTimeout(t);
   }, [lastCallout]);
 
-  // Direct DOM refs updated at 60fps without React re-renders
+  // Direct DOM refs updated at 60fps with ZERO React re-renders
   const totalScoreRef = useRef<HTMLSpanElement>(null);
   const biomeRef = useRef<HTMLSpanElement>(null);
-  const distanceRef = useRef<HTMLSpanElement>(null);
-  const petalsRef = useRef<HTMLSpanElement>(null);
+  const metaMidRef = useRef<HTMLSpanElement>(null);
+  const metaRightRef = useRef<HTMLSpanElement>(null);
   const timerRef = useRef<HTMLSpanElement>(null);
   const nitroFillRef = useRef<HTMLDivElement>(null);
   const speedRef = useRef<HTMLSpanElement>(null);
+  const gradeRef = useRef<HTMLSpanElement>(null);
   const stanceRef = useRef<HTMLSpanElement>(null);
   const leanDotRef = useRef<HTMLDivElement>(null);
   const nitroReadyRef = useRef<HTMLButtonElement>(null);
+  const itemBtnRef = useRef<HTMLButtonElement>(null);
   const shieldChipRef = useRef<HTMLSpanElement>(null);
   const magnetChipRef = useRef<HTMLSpanElement>(null);
+  const raceProgressBarRef = useRef<HTMLDivElement>(null);
 
   const speedLinesRef = useRef<SVGSVGElement>(null);
   const bulletVignetteRef = useRef<HTMLDivElement>(null);
 
   const singlePillRef = useRef<HTMLDivElement>(null);
+  const whisperLiveTextRef = useRef<HTMLSpanElement>(null);
+  const whisperCalloutWrapRef = useRef<HTMLSpanElement>(null);
   const comboInlineRef = useRef<HTMLSpanElement>(null);
   const comboFillRef = useRef<HTMLDivElement>(null);
 
@@ -121,24 +148,96 @@ export function HudOverlay({
     let raf = 0;
     const syncDom = () => {
       raf = requestAnimationFrame(syncDom);
+      const gm = hudBridge.gameMode;
+      const isRace = gm === 'time_trial' || gm === 'grand_prix' || gm === 'mp_race';
+
+      if (biomeRef.current) {
+        if (hudBridge.isCircuit) {
+          const st = STAGE_DEFS[hudBridge.stageId];
+          biomeRef.current.textContent =
+            gm === 'mp_battle' ? `✨ 斗舞` : `🏁 L${hudBridge.currentLap}/${hudBridge.totalLaps}`;
+          biomeRef.current.style.color = st.accent;
+        } else {
+          const bDef = BIOME_DEFS[hudBridge.biomeId];
+          biomeRef.current.textContent = bDef.badge;
+          biomeRef.current.style.color = bDef.accent;
+        }
+      }
 
       if (totalScoreRef.current) {
-        totalScoreRef.current.textContent = Math.round(hudBridge.totalScore).toLocaleString();
+        if (isRace) {
+          totalScoreRef.current.textContent = fmtTime(hudBridge.raceElapsedSec);
+        } else {
+          totalScoreRef.current.textContent = Math.round(hudBridge.totalScore).toLocaleString();
+        }
       }
-      if (biomeRef.current) {
-        const bDef = BIOME_DEFS[hudBridge.biomeId];
-        biomeRef.current.textContent = bDef.badge;
-        biomeRef.current.style.color = bDef.accent;
+
+      if (metaMidRef.current) {
+        if (gm === 'time_trial' && hudBridge.ghostActive) {
+          const d = hudBridge.ghostDeltaSec;
+          metaMidRef.current.textContent = `👻 ${d <= 0 ? '' : '+'}${d.toFixed(2)}s`;
+          metaMidRef.current.style.color = d <= 0 ? '#16a34a' : '#ef4444';
+        } else if (gm === 'grand_prix' || gm === 'mp_race') {
+          const ord =
+            hudBridge.raceRank === 1
+              ? '🥇 1st'
+              : hudBridge.raceRank === 2
+              ? '🥈 2nd'
+              : hudBridge.raceRank === 3
+              ? '🥉 3rd'
+              : `${hudBridge.raceRank}th`;
+          metaMidRef.current.textContent = `${ord}/${hudBridge.totalRacers}`;
+          metaMidRef.current.style.color = hudBridge.raceRank === 1 ? '#d97706' : '#4b4460';
+        } else if (gm === 'mp_battle') {
+          metaMidRef.current.textContent = `最强一条线 ${hudBridge.bestLineScore.toLocaleString()}`;
+          metaMidRef.current.style.color = '#ff5ca8';
+        } else {
+          metaMidRef.current.textContent = `🌸 ${hudBridge.petalsCollected}`;
+          metaMidRef.current.style.color = '#4b4460';
+        }
       }
-      if (distanceRef.current) {
-        distanceRef.current.textContent = `${Math.round(hudBridge.distanceM)}m`;
+
+      if (metaRightRef.current) {
+        if (isRace) {
+          metaRightRef.current.textContent = `${Math.round(hudBridge.totalScore).toLocaleString()}分`;
+        } else {
+          metaRightRef.current.textContent = `${Math.round(hudBridge.distanceM)}m`;
+        }
       }
-      if (petalsRef.current) {
-        petalsRef.current.textContent = `🌸 ${hudBridge.petalsCollected}`;
-      }
+
       if (timerRef.current) {
         timerRef.current.textContent = `⏱ ${hudBridge.challengeTimeLeft.toFixed(1)}s`;
       }
+
+      // Live Micro Race Progress Pins (Player + Ghost / NPCs / Multiplayer Friends)
+      if (raceProgressBarRef.current) {
+        if (isRace && hudBridge.racerPins.length > 0) {
+          raceProgressBarRef.current.style.display = 'block';
+          const pins = hudBridge.racerPins;
+          while (raceProgressBarRef.current.children.length < pins.length) {
+            const dot = document.createElement('div');
+            dot.className = 'race-pin-dot';
+            raceProgressBarRef.current.appendChild(dot);
+          }
+          for (let i = 0; i < raceProgressBarRef.current.children.length; i++) {
+            const el = raceProgressBarRef.current.children[i] as HTMLDivElement;
+            if (i < pins.length) {
+              const pin = pins[i];
+              el.style.display = 'block';
+              el.style.left = `${(pin.progressNorm * 100).toFixed(1)}%`;
+              el.style.background = pin.color;
+              el.style.width = pin.isPlayer ? '9px' : '7px';
+              el.style.height = pin.isPlayer ? '9px' : '7px';
+              el.style.zIndex = pin.isPlayer ? '3' : '2';
+            } else {
+              el.style.display = 'none';
+            }
+          }
+        } else {
+          raceProgressBarRef.current.style.display = 'none';
+        }
+      }
+
       if (nitroFillRef.current) {
         nitroFillRef.current.style.width = `${hudBridge.nitroEnergy.toFixed(1)}%`;
         nitroFillRef.current.className = hudBridge.nitroActive
@@ -147,21 +246,36 @@ export function HudOverlay({
           ? 'slim-nitro-fill ready'
           : 'slim-nitro-fill';
       }
+
       if (speedRef.current) {
         speedRef.current.textContent = String(Math.round(hudBridge.speedKmh));
       }
+
+      // Real Uphill / Downhill Grade indicator
+      if (gradeRef.current) {
+        const g = hudBridge.gradePct;
+        if (Math.abs(g) >= 1.5) {
+          gradeRef.current.style.display = 'inline';
+          gradeRef.current.textContent =
+            g > 0 ? `↗+${Math.round(g)}%` : `↘${Math.round(g)}%`;
+          gradeRef.current.style.color = g > 0 ? '#ef4444' : '#0284c7';
+        } else {
+          gradeRef.current.style.display = 'none';
+        }
+      }
+
       if (stanceRef.current) {
         const label = hudBridge.isBailing
           ? '💥 摔倒'
           : hudBridge.isStopped
-          ? '⏸ 已刹停'
+          ? '⏸ 刹停'
           : hudBridge.nitroActive
           ? '🔥 氮气'
           : hudBridge.bulletTimeActive
-          ? '⏱️ 子弹时间'
+          ? '⏱️ 慢镜'
           : hudBridge.isGrinding
           ? hudBridge.grindStyle === 'boardslide'
-            ? '⚡ 横板滑杆'
+            ? '⚡ 横板'
             : '⚡ 50-50'
           : hudBridge.isWallCarving
           ? '🧱 弯墙'
@@ -173,6 +287,8 @@ export function HudOverlay({
           ? '🏖️ 沙地'
           : hudBridge.onIce
           ? '❄️ 冰面'
+          : hudBridge.controlStyle === 'pro'
+          ? '🎯 PRO'
           : hudBridge.isSwitch
           ? 'FAKIE'
           : 'REGULAR';
@@ -185,14 +301,16 @@ export function HudOverlay({
           ? 'mini-stance grind'
           : hudBridge.isSliding
           ? 'mini-stance slide'
-          : hudBridge.isSwitch
+          : hudBridge.isSwitch || hudBridge.controlStyle === 'pro'
           ? 'mini-stance switch'
           : 'mini-stance';
       }
+
       if (leanDotRef.current) {
         const pct = 50 + hudBridge.leanNorm * 44;
         leanDotRef.current.style.left = `${pct.toFixed(1)}%`;
       }
+
       if (nitroReadyRef.current) {
         const canFire = hudBridge.nitroEnergy >= (hudBridge.isRampAir ? 20 : 28);
         nitroReadyRef.current.style.opacity = canFire || hudBridge.nitroActive ? '1' : '0.45';
@@ -207,6 +325,19 @@ export function HudOverlay({
           ? 'ink-btn mini-nitro-btn ready'
           : 'ink-btn mini-nitro-btn';
       }
+
+      // Held Combat Item Button (only shown when holding an item in Grand Prix / MP Race!)
+      if (itemBtnRef.current) {
+        if (hudBridge.heldItem) {
+          const def = COMBAT_ITEM_DEFS[hudBridge.heldItem];
+          itemBtnRef.current.style.display = 'inline-flex';
+          itemBtnRef.current.textContent = `${def.icon} ${def.zhName} [T]`;
+          itemBtnRef.current.style.borderColor = def.color;
+        } else {
+          itemBtnRef.current.style.display = 'none';
+        }
+      }
+
       if (shieldChipRef.current) {
         shieldChipRef.current.style.display = hudBridge.hasShield ? 'inline-flex' : 'none';
       }
@@ -219,7 +350,6 @@ export function HudOverlay({
         }
       }
 
-      // Anime Radial Speed Lines & Bullet-Time Vignette
       if (speedLinesRef.current) {
         speedLinesRef.current.style.opacity = (hudBridge.speedLineIntensity * 0.72).toFixed(3);
       }
@@ -227,29 +357,54 @@ export function HudOverlay({
         bulletVignetteRef.current.style.opacity = hudBridge.bulletTimeActive ? '1' : '0';
       }
 
-      // Single unified compact whisper pill right below Score!
+      // SINGLE ultra-compact whisper pill right below Score!
+      // Priority: Incoming Threat Alert -> Live Pro Multi-Key Step Cue -> Trick Callout / Live Flow Combo
+      const hasThreat = hudBridge.incomingThreat;
+      const hasProPrompt = Boolean(hudBridge.proPromptText);
       const hasLiveCombo = hudBridge.comboScore > 0;
       if (singlePillRef.current) {
-        const visible = showCalloutRef.current || hasLiveCombo;
+        const visible = hasThreat || hasProPrompt || showCalloutRef.current || hasLiveCombo;
         singlePillRef.current.style.opacity = visible ? '1' : '0';
         singlePillRef.current.style.transform = visible ? 'translateY(0)' : 'translateY(-4px)';
+        singlePillRef.current.style.borderColor = hasThreat
+          ? '#ef4444'
+          : hasProPrompt
+          ? '#fbbf24'
+          : 'rgba(255, 255, 255, 0.22)';
+      }
+      if (whisperLiveTextRef.current) {
+        if (hasThreat) {
+          whisperLiveTextRef.current.style.display = 'inline';
+          whisperLiveTextRef.current.textContent = hudBridge.incomingThreatLabel;
+          whisperLiveTextRef.current.style.color = '#fca5a5';
+        } else if (hasProPrompt) {
+          whisperLiveTextRef.current.style.display = 'inline';
+          whisperLiveTextRef.current.textContent = hudBridge.proPromptText;
+          whisperLiveTextRef.current.style.color = '#fde047';
+        } else {
+          whisperLiveTextRef.current.style.display = 'none';
+        }
+      }
+      if (whisperCalloutWrapRef.current) {
+        whisperCalloutWrapRef.current.style.display =
+          hasThreat || hasProPrompt ? 'none' : 'inline-flex';
       }
       if (comboInlineRef.current) {
-        comboInlineRef.current.textContent = hasLiveCombo
-          ? `×${hudBridge.comboMultiplier} · ${hudBridge.comboScore.toLocaleString()}`
-          : '';
+        comboInlineRef.current.textContent =
+          !hasThreat && !hasProPrompt && hasLiveCombo
+            ? `×${hudBridge.comboMultiplier} · ${hudBridge.comboScore.toLocaleString()}`
+            : '';
       }
       if (comboFillRef.current) {
-        comboFillRef.current.style.width = `${(hudBridge.comboTimerNorm * 100).toFixed(1)}%`;
+        const pct = hasProPrompt
+          ? hudBridge.proPromptProgress * 100
+          : hudBridge.comboTimerNorm * 100;
+        comboFillRef.current.style.width = `${pct.toFixed(1)}%`;
       }
 
       const p = hudBridge.beatPhase;
-      if (beatLeftRef.current) {
-        beatLeftRef.current.style.left = `${(p * 50).toFixed(1)}%`;
-      }
-      if (beatRightRef.current) {
-        beatRightRef.current.style.left = `${(100 - p * 50).toFixed(1)}%`;
-      }
+      if (beatLeftRef.current) beatLeftRef.current.style.left = `${(p * 50).toFixed(1)}%`;
+      if (beatRightRef.current) beatRightRef.current.style.left = `${(100 - p * 50).toFixed(1)}%`;
       if (beatZoneRef.current) {
         const s = 1 + hudBridge.beatPulse * 0.22;
         beatZoneRef.current.style.transform = `scaleX(${s.toFixed(2)})`;
@@ -261,9 +416,15 @@ export function HudOverlay({
 
   const visibleTricks = dockTab === 'dancing' ? DANCING_TRICKS : FREESTYLE_TRICKS;
 
+  const handleNextStage = () => {
+    const idx = STAGE_ORDER.indexOf(stageId);
+    const next = STAGE_ORDER[(idx + 1) % STAGE_ORDER.length];
+    onSelectStage(next, gameMode);
+  };
+
   return (
     <div className="hud-layer">
-      {/* FULLSCREEN ANIME RADIAL SPEED LINES (Nitro / Extreme Speed!) */}
+      {/* FULLSCREEN ANIME RADIAL SPEED LINES */}
       <svg
         ref={speedLinesRef}
         className="speed-lines-overlay"
@@ -288,7 +449,7 @@ export function HudOverlay({
       {/* SUBTLE AIR BULLET-TIME SLOW-MO VIGNETTE */}
       <div ref={bulletVignetteRef} className="bullet-vignette" style={{ opacity: 0 }} />
 
-      {/* TOP-CENTER: Slim Score + Biome + 4px Nitro Strip + Single Compact Whisper Pill Underneath */}
+      {/* TOP-CENTER: Slim Score/Lap/Timer Bar + Micro Race Pins + SINGLE Compact Whisper Pill */}
       <div className="top-center-stack">
         <div className="slim-score-bar">
           <span className="slim-biome-badge" ref={biomeRef}>
@@ -299,14 +460,14 @@ export function HudOverlay({
             0
           </span>
           <span className="slim-sep">·</span>
-          <span className="slim-meta" ref={petalsRef}>
+          <span className="slim-meta" ref={metaMidRef}>
             🌸 0
           </span>
           <span className="slim-sep">·</span>
-          <span className="slim-meta" ref={distanceRef}>
+          <span className="slim-meta" ref={metaRightRef}>
             0m
           </span>
-          {gameMode === 'challenge' && (
+          {(gameMode === 'challenge' || gameMode === 'mp_battle') && (
             <>
               <span className="slim-sep">·</span>
               <span className="slim-timer" ref={timerRef}>
@@ -314,30 +475,46 @@ export function HudOverlay({
               </span>
             </>
           )}
-          {/* Razor-thin 4px Nitro Energy Bar integrated seamlessly along bottom of Score Strip! */}
           <div className="slim-nitro-track">
             <div className="slim-nitro-fill" ref={nitroFillRef} style={{ width: '60%' }} />
           </div>
         </div>
 
-        {/* ONLY ONE single compact trick/combo whisper pill directly under score */}
+        {/* Ultra-slim Race Progress Pin Track (only in Circuit Races!) */}
+        <div
+          className="race-progress-strip"
+          ref={raceProgressBarRef}
+          style={{ display: 'none' }}
+        />
+
+        {/* ONLY ONE single compact whisper pill directly under score */}
         <div className="single-trick-whisper" ref={singlePillRef} style={{ opacity: 0 }}>
           <div className="whisper-row">
-            {lastCallout && showCallout ? (
-              <>
-                <span className="whisper-name" style={{ color: lastCallout.color }}>
-                  {lastCallout.zhName}
+            <span
+              className="whisper-name"
+              ref={whisperLiveTextRef}
+              style={{ display: 'none' }}
+            />
+            <span
+              ref={whisperCalloutWrapRef}
+              style={{ display: 'inline-flex', alignItems: 'baseline', gap: 6 }}
+            >
+              {lastCallout && showCallout ? (
+                <>
+                  <span className="whisper-name" style={{ color: lastCallout.color }}>
+                    {lastCallout.zhName}
+                  </span>
+                  {lastCallout.points > 0 && (
+                    <span className="whisper-pts">+{lastCallout.points}</span>
+                  )}
+                  {lastCallout.rating === 'PERFECT' && <span className="whisper-beat">✨</span>}
+                </>
+              ) : (
+                <span className="whisper-name" style={{ color: '#ff6ba9' }}>
+                  FLOW 连招
                 </span>
-                {lastCallout.points > 0 && (
-                  <span className="whisper-pts">+{lastCallout.points}</span>
-                )}
-                {lastCallout.rating === 'PERFECT' && <span className="whisper-beat">✨</span>}
-              </>
-            ) : (
-              <span className="whisper-name" style={{ color: '#ff6ba9' }}>
-                FLOW 连招
-              </span>
-            )}
+              )}
+            </span>
             <span className="whisper-combo" ref={comboInlineRef} />
           </div>
           <div className="whisper-bar-track">
@@ -346,7 +523,21 @@ export function HudOverlay({
         </div>
       </div>
 
-      {/* TOP-RIGHT: Minimal unobtrusive 3 icon pills */}
+      {/* TOP-LEFT: Active Multiplayer Room Pill (100% zero overlap with center score strip!) */}
+      {roomCode && (
+        <div className="top-left-mini">
+          <button
+            className="ink-btn mini-icon-btn"
+            style={{ background: '#c7f9ff' }}
+            onClick={() => setRoomModalOpen(true)}
+            title="联机房间状态"
+          >
+            🌐 #{roomCode} ({roomPeers.length || 1})
+          </button>
+        </div>
+      )}
+
+      {/* TOP-RIGHT: Minimal unobtrusive icon pills */}
       <div className="top-right-mini">
         <button className="ink-btn mini-icon-btn" onClick={cycleCameraMode} title="切换4种镜头 (C)">
           {CAM_LABELS[cameraMode]}
@@ -354,27 +545,28 @@ export function HudOverlay({
         <button
           className="ink-btn mini-icon-btn"
           onClick={() => setCustomizerOpen(true)}
-          title="换装与长板涂装"
+          title="长板工坊 & 滑手定制"
         >
-          🎨
+          🛹
         </button>
         <button
           className="ink-btn mini-icon-btn"
           style={{ background: panelOpen ? '#ffe066' : undefined }}
           onClick={togglePanelOpen}
-          title="招式表 / 地貌传送 / 暂停 (TAB 或 ESC)"
+          title="招式表 / 选关 / 操控流派 / 暂停 (TAB 或 ESC)"
         >
-          📋 招式 (TAB)
+          📋 菜单 (TAB)
         </button>
       </div>
 
-      {/* BOTTOM-LEFT: Compact Speed + Stance + Clickable Nitro/Bullet-Time Trigger + Active Powerups */}
+      {/* BOTTOM-LEFT: Compact Speed + Grade + Stance + Nitro + Held Combat Item */}
       <div className="bottom-left-mini">
         <div className="mini-speed-pill">
           <span className="mini-speed-val" ref={speedRef}>
             44
           </span>
           <span className="mini-speed-unit">km/h</span>
+          <span className="mini-grade" ref={gradeRef} style={{ display: 'none' }} />
           <span className="mini-stance" ref={stanceRef}>
             REGULAR
           </span>
@@ -392,6 +584,14 @@ export function HudOverlay({
           🔥 E 氮气
         </button>
 
+        <button
+          ref={itemBtnRef}
+          className="ink-btn mini-item-btn"
+          style={{ display: 'none' }}
+          onClick={onUseItem}
+          title="右键 或 T 释放竞速道具"
+        />
+
         <span ref={shieldChipRef} className="mini-powerup-chip shield" style={{ display: 'none' }}>
           🛡️ 护盾
         </span>
@@ -408,12 +608,16 @@ export function HudOverlay({
           <div className="beat-pulse-R" ref={beatRightRef} />
         </div>
         <div className="micro-hint-line">
-          <span>E 氮气/子弹时间 · 滑杆自动50-50(L切横板) · C 切极速贴地视角 · TAB 招式与地貌传送</span>
+          <span>
+            {controlStyle === 'pro'
+              ? '🎯 硬核流：J→K 交叉步 · A/D+J+K 搓Bigspin · SPACE+F 小鲤鱼 · 右键/T 放道具 · TAB 菜单'
+              : '⚡ 爽玩流：E 氮气/慢镜 · 右键/T 放道具 · 滑杆自动50-50 · C 切极速视角 · TAB 选关/切换硬核'}
+          </span>
         </div>
       </div>
 
-      {/* HOTKEY-WOKEN (TAB/ESC) OR STOP-TRIGGERED FULL TRICK, BIOME WARP & CONTROLS PANEL */}
-      {panelOpen && !challengeResult && (
+      {/* HOTKEY-WOKEN (TAB/ESC) OR STOP-TRIGGERED FULL CONTROL, STAGE & PRO COMBO PANEL */}
+      {panelOpen && !challengeResult && !raceResult && (
         <div className="control-panel-backdrop" onClick={onResume}>
           <div className="ink-card control-panel-card" onClick={(e) => e.stopPropagation()}>
             <div className="control-panel-head">
@@ -426,10 +630,10 @@ export function HudOverlay({
                     letterSpacing: '0.08em',
                   }}
                 >
-                  SAKURA ODYSSEY V3.0 · BEST {bestScore.toLocaleString()}
+                  SAKURA ODYSSEY V4.0 · BEST {bestScore.toLocaleString()}
                 </div>
-                <h3 style={{ margin: '2px 0 0', fontSize: 19, fontWeight: 900 }}>
-                  🛹 招式动作库 · 地貌传送 & 滑行设置
+                <h3 style={{ margin: '2px 0 0', fontSize: 18, fontWeight: 900 }}>
+                  🛹 选关闯关 · 招式流派 & 联机设置
                 </h3>
               </div>
               <button
@@ -441,47 +645,92 @@ export function HudOverlay({
               </button>
             </div>
 
-            {/* V3.0 4-Biome Instant Teleport Row */}
+            {/* V4.0 Stage & Mode Quick Switcher */}
             <div className="panel-biome-row">
-              <span className="panel-row-label">🗺️ 地貌传送</span>
-              {BIOME_ORDER.map((bid) => {
-                const def = BIOME_DEFS[bid];
+              <span className="panel-row-label">🏁 环形闯关</span>
+              {STAGE_ORDER.map((sid) => {
+                const st = STAGE_DEFS[sid];
                 return (
                   <button
-                    key={bid}
-                    className="ink-btn biome-warp-btn"
-                    style={{ borderColor: def.accent }}
-                    onClick={() => onWarpBiome(bid)}
+                    key={sid}
+                    className={`ink-btn biome-warp-btn ${
+                      gameMode !== 'cruise' && gameMode !== 'challenge' && stageId === sid
+                        ? 'primary'
+                        : ''
+                    }`}
+                    onClick={() => {
+                      const targetMode =
+                        gameMode === 'cruise' || gameMode === 'challenge'
+                          ? 'grand_prix'
+                          : gameMode;
+                      onSelectStage(sid, targetMode);
+                      onResume();
+                    }}
                   >
-                    {def.badge}
+                    {st.badge}
                   </button>
                 );
               })}
             </div>
 
-            {/* Settings Quick Row */}
+            {/* Settings & Mode Row */}
             <div className="panel-settings-row">
               <button
                 className="ink-btn panel-chip"
-                style={{ background: gameMode === 'challenge' ? '#ffe066' : undefined }}
+                style={{
+                  background: controlStyle === 'pro' ? '#fde047' : '#d8fcff',
+                }}
+                onClick={toggleControlStyle}
+              >
+                {controlStyle === 'pro' ? '🎯 硬核搓招 (×1.6分)' : '⚡ 爽玩流 (一键)'}
+              </button>
+              <button
+                className="ink-btn panel-chip"
+                style={{ background: gameMode === 'time_trial' ? '#e0f2fe' : undefined }}
                 onClick={() => {
-                  setGameMode(gameMode === 'cruise' ? 'challenge' : 'cruise');
+                  onSelectStage(stageId, 'time_trial');
                   onResume();
                 }}
               >
-                {gameMode === 'cruise' ? '🌊 自由巡航' : '⏱️ 60s挑战'}
+                👻 影子计时
+              </button>
+              <button
+                className="ink-btn panel-chip"
+                style={{ background: gameMode === 'grand_prix' ? '#ffe066' : undefined }}
+                onClick={() => {
+                  onSelectStage(stageId, 'grand_prix');
+                  onResume();
+                }}
+              >
+                🏆 NPC道具赛
+              </button>
+              <button
+                className="ink-btn panel-chip"
+                style={{ background: '#c7f9ff' }}
+                onClick={() => {
+                  onResume();
+                  setRoomModalOpen(true);
+                }}
+              >
+                🌐 开黑联机
+              </button>
+              <button
+                className="ink-btn panel-chip"
+                onClick={() => {
+                  setGameMode('cruise');
+                  onResume();
+                }}
+              >
+                🌸 无尽巡航
               </button>
               <button className="ink-btn panel-chip" onClick={toggleQualityMode}>
-                {qualityMode === 'cinema' ? '✨ 电影画质' : '⚡ 轻量模式'}
-              </button>
-              <button className="ink-btn panel-chip" onClick={cycleCameraMode}>
-                {CAM_LABELS[cameraMode]} (C)
+                {qualityMode === 'cinema' ? '✨ 电影画质' : '⚡ 轻量'}
               </button>
               <button className="ink-btn panel-chip" onClick={toggleBgm}>
-                {bgmEnabled ? '🎵 BGM 开' : '🔇 BGM 关'}
+                {bgmEnabled ? '🎵 BGM开' : '🔇 BGM关'}
               </button>
               <button className="ink-btn panel-chip" onClick={toggleMuted}>
-                {muted ? '🔇 静音' : '🔊 音效开'}
+                {muted ? '🔇 静音' : '🔊 音效'}
               </button>
               <button
                 className="ink-btn panel-chip"
@@ -490,11 +739,31 @@ export function HudOverlay({
                   onResume();
                 }}
               >
-                ↺ 重来 (R)
+                ↺ 重来(R)
               </button>
             </div>
 
-            {/* Tabbed 14-Trick Interactive Dock + Nitro Skill */}
+            {/* Endless Mode Biome Warp Row */}
+            {(gameMode === 'cruise' || gameMode === 'challenge') && (
+              <div className="panel-biome-row">
+                <span className="panel-row-label">🗺️ 地貌传送</span>
+                {BIOME_ORDER.map((bid) => {
+                  const def = BIOME_DEFS[bid];
+                  return (
+                    <button
+                      key={bid}
+                      className="ink-btn biome-warp-btn"
+                      style={{ borderColor: def.accent }}
+                      onClick={() => onWarpBiome(bid)}
+                    >
+                      {def.badge}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Tabbed 14-Trick Interactive Dock (shows Pro multi-key formulas when Pro mode is ON!) */}
             <div className="panel-tabs-row">
               <button
                 className={`ink-btn tab-pill ${dockTab === 'dancing' ? 'active' : ''}`}
@@ -512,7 +781,7 @@ export function HudOverlay({
                 ✨ Q 一键一条线
               </button>
               <button className="ink-btn tab-pill nitro-pill" onClick={onActivateSkill}>
-                🔥 E 氮气 / 子弹时间
+                🔥 E 氮气/慢镜
               </button>
             </div>
 
@@ -525,7 +794,9 @@ export function HudOverlay({
                     className="ink-btn trick-btn"
                     onClick={() => onTriggerTrick(id)}
                   >
-                    <span className="trick-btn-key">{def.keyLabel}</span>
+                    <span className="trick-btn-key">
+                      {controlStyle === 'pro' ? def.proHint : def.keyLabel}
+                    </span>
                     <span className="trick-btn-zh">{def.zhName}</span>
                   </button>
                 );
@@ -562,8 +833,126 @@ export function HudOverlay({
               </button>
             </div>
 
-            <div className="panel-footnote">
-              💡 <b>E</b> 地面氮气冲刺(霸体撞碎乱石)/空中子弹时间 · <b>滑杆</b>靠近自动吸附 50-50(按<b>L</b>切横板/<b>SPACE/X/V</b>飞跃起跳) · <b>C</b> 切换4种镜头含<b>极速贴地</b> · <b>S</b> 刹停唤出本面板
+            {/* Quick Ghost Import Row */}
+            <div className="ghost-import-row">
+              <input
+                className="ink-input"
+                style={{ fontSize: 11.5, padding: '5px 9px' }}
+                value={ghostImportStr}
+                onChange={(e) => setGhostImportStr(e.target.value)}
+                placeholder="粘贴好友影子挑战码 (SKG4:...) 直接和 TA 的虚影赛跑"
+              />
+              <button
+                className="ink-btn panel-chip"
+                onClick={() => {
+                  const res = onImportGhost(ghostImportStr);
+                  setGhostCopyMsg(res.ok ? '✅ 已加载好友影子!' : '❌ 挑战码无效');
+                  if (res.ok) onResume();
+                }}
+              >
+                👻 挑战影子
+              </button>
+              {ghostCopyMsg && (
+                <span style={{ fontSize: 11, fontWeight: 800, color: '#ff5c99' }}>
+                  {ghostCopyMsg}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* V4.0 CIRCUIT RACE / GHOST TIME TRIAL / NPC GRAND PRIX / MP STYLE BATTLE FINISH MODAL */}
+      {raceResult && (
+        <div className="challenge-modal-backdrop">
+          <div className="ink-card challenge-modal race-finish-modal">
+            <div className="rank-stamp">
+              {raceResult.mode === 'grand_prix' ||
+              raceResult.mode === 'mp_race' ||
+              raceResult.mode === 'mp_battle'
+                ? `#${raceResult.rank}`
+                : raceResult.medal === 'GOLD'
+                ? '🥇'
+                : raceResult.medal === 'SILVER'
+                ? '🥈'
+                : raceResult.medal === 'BRONZE'
+                ? '🥉'
+                : '🏁'}
+            </div>
+            <h2 style={{ margin: '6px 0 2px', fontSize: 22, fontWeight: 900 }}>
+              {raceResult.stageName}
+            </h2>
+            {raceResult.mode === 'mp_battle' ? (
+              <div style={{ fontSize: 30, fontWeight: 900, color: '#ff5c99', margin: '6px 0 10px' }}>
+                {raceResult.totalScore.toLocaleString()} pts
+                <div style={{ fontSize: 13, color: '#5b5470' }}>
+                  ✨ 最强单次一条线：{raceResult.bestLineScore.toLocaleString()} pts
+                </div>
+              </div>
+            ) : (
+              <div style={{ fontSize: 34, fontWeight: 900, color: '#ff5c99', margin: '4px 0 8px' }}>
+                {fmtTime(raceResult.timeSec)}
+                {raceResult.isNewPb && (
+                  <span className="pb-pill" style={{ marginLeft: 8, verticalAlign: 'middle' }}>
+                    🎉 新纪录 · 已生成虚影!
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Podium Standings Table */}
+            {raceResult.standings.length > 0 && (
+              <div className="standings-list">
+                {raceResult.standings.map((row, idx) => (
+                  <div
+                    key={row.id}
+                    className={`standings-row ${row.isPlayer ? 'me' : ''}`}
+                  >
+                    <span className="standings-pos">
+                      {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`}
+                    </span>
+                    <span className="swatch-dot" style={{ background: row.color, width: 11, height: 11 }} />
+                    <span style={{ flex: 1, textAlign: 'left', fontWeight: 800 }}>
+                      {row.name}
+                    </span>
+                    <span style={{ fontWeight: 900, fontVariantNumeric: 'tabular-nums' }}>
+                      {raceResult.mode === 'mp_battle'
+                        ? `${(row.score ?? 0).toLocaleString()}分 (线 ${(row.bestLineScore ?? 0).toLocaleString()})`
+                        : row.finishTimeSec
+                        ? fmtTime(row.finishTimeSec)
+                        : '--'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', marginTop: 14 }}>
+              <button className="ink-btn primary" style={{ padding: '10px 18px' }} onClick={onReset}>
+                {raceResult.mode === 'time_trial' ? '👻 挑战自己的虚影' : '↺ 再跑一局'}
+              </button>
+              <button
+                className="ink-btn"
+                style={{ padding: '10px 16px', background: '#ffe066' }}
+                onClick={handleNextStage}
+              >
+                ▶ 下一关赛道
+              </button>
+              {raceResult.mode === 'time_trial' && (
+                <button
+                  className="ink-btn"
+                  style={{ padding: '10px 14px' }}
+                  onClick={() => {
+                    const code = onExportGhost(raceResult.stageId);
+                    if (code) {
+                      navigator.clipboard?.writeText(code).catch(() => {});
+                      setGhostCopyMsg('✅ 影子码已复制!');
+                    }
+                  }}
+                >
+                  {ghostCopyMsg || '📋 复制影子挑战码'}
+                </button>
+              )}
             </div>
           </div>
         </div>

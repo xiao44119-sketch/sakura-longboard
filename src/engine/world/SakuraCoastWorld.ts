@@ -7,7 +7,14 @@ import {
   createCoastalRoadTexture,
   createTurboPadTexture,
 } from '../rendering/ToonMaterials';
-import { ROAD_HALF_WIDTH, sampleTrack, type TrackSample } from '../physics/TrackSpline';
+import {
+  getActiveLapLength,
+  isCircuitMode,
+  ROAD_HALF_WIDTH,
+  sampleTrack,
+  wrapTrackS,
+  type TrackSample,
+} from '../physics/TrackSpline';
 import {
   evaluateRailPoint,
   getPetalLineForSegment,
@@ -107,7 +114,10 @@ export class SakuraCoastWorld {
   private readonly powerupMats: Record<'shield' | 'magnet' | 'nitro_can', THREE.MeshBasicMaterial>;
 
   private readonly chunks: RoadChunk[] = [];
+  private readonly circuitChunks: RoadChunk[] = [];
+  private readonly circuitLandmarksGroup = new THREE.Group();
   private activeMinChunk = -9999;
+  private isBuiltForCircuit = false;
 
   // Ambient weather particles (Sakura petals -> Beach gold motes -> Canyon embers -> Snowflakes!)
   private readonly petalCount = 720;
@@ -226,7 +236,7 @@ export class SakuraCoastWorld {
       nitro_can: new THREE.MeshBasicMaterial({ color: '#22f2ff' }),
     };
 
-    this.group.add(this.setpieceGroup, this.collectGroup);
+    this.group.add(this.setpieceGroup, this.collectGroup, this.circuitLandmarksGroup);
 
     // 4. Distant Enoshima-inspired coastal island, lighthouse & sailboats
     this.buildDistantScenery();
@@ -458,10 +468,10 @@ export class SakuraCoastWorld {
     };
   }
 
-  private populateChunk(chunk: RoadChunk, chunkIndex: number): void {
+  private populateChunk(chunk: RoadChunk, chunkIndex: number, customLen = CHUNK_LEN): void {
     chunk.index = chunkIndex;
-    const sStart = chunkIndex * CHUNK_LEN;
-    const biomeId = getBiomeIdAt(sStart + CHUNK_LEN * 0.5);
+    const sStart = chunkIndex * customLen;
+    const biomeId = getBiomeIdAt(sStart + customLen * 0.5);
 
     const roadPos = chunk.roadGeo.attributes.position as THREE.BufferAttribute;
     const roadUv = chunk.roadGeo.attributes.uv as THREE.BufferAttribute;
@@ -471,7 +481,7 @@ export class SakuraCoastWorld {
 
     for (let i = 0; i <= CHUNK_SUBDIV; i++) {
       const t = i / CHUNK_SUBDIV;
-      const s = sStart + t * CHUNK_LEN;
+      const s = sStart + t * customLen;
       sampleTrack(s, this.sSample);
       const { position: p, right: r, normal: n } = this.sSample;
 
@@ -537,10 +547,10 @@ export class SakuraCoastWorld {
       return x - Math.floor(x);
     };
 
-    // 1. Biome-Tailored Left Roadside Trees / Spires (3 per 26m)
+    // 1. Biome-Tailored Left Roadside Trees / Spires (3 per chunk)
     const propCount = 3;
     for (let k = 0; k < propCount; k++) {
-      const s = sStart + ((k + 0.45) / propCount) * CHUNK_LEN;
+      const s = sStart + ((k + 0.45) / propCount) * customLen;
       sampleTrack(s, this.sSample);
       const rVal = seed(k + 1);
       const prop =
@@ -560,9 +570,9 @@ export class SakuraCoastWorld {
       chunk.propsGroup.add(prop);
     }
 
-    // 2. Ocean-side Guardrail Posts every 6.5m
+    // 2. Ocean-side Guardrail Posts every ~6.5m
     for (let k = 0; k < 4; k++) {
-      const s = sStart + k * (CHUNK_LEN / 4);
+      const s = sStart + k * (customLen / 4);
       sampleTrack(s, this.sSample);
       const postMat = biomeId === 'canyon' && k % 2 === 0 ? this.hazardYellowMat : this.railMat;
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.92, 8), postMat);
@@ -575,7 +585,7 @@ export class SakuraCoastWorld {
 
     // 3. Coastal Landmarks
     const mod = ((chunkIndex % 4) + 4) % 4;
-    sampleTrack(sStart + CHUNK_LEN * 0.5, this.sSample);
+    sampleTrack(sStart + customLen * 0.5, this.sSample);
     const yaw = Math.atan2(-this.sSample.tangent.x, -this.sSample.tangent.z);
 
     if (mod === 0) {
@@ -830,7 +840,150 @@ export class SakuraCoastWorld {
     return g;
   }
 
+  /**
+   * Rebuilds road chunks, Start/Finish Checkered Gantry Arch, and Checkpoint Gates
+   * cleanly whenever switching between Endless Highway and Closed 3D Circuit Stages!
+   */
+  public rebuildTrackTopology(): void {
+    // 1. Clear previous circuit chunks & landmarks
+    for (const c of this.circuitChunks) {
+      c.roadGeo.dispose();
+      c.cliffGeo.dispose();
+      c.bluffGeo.dispose();
+      c.guardrailTopGeo.dispose();
+      c.propsGroup.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
+      });
+      this.group.remove(c.group);
+    }
+    this.circuitChunks.length = 0;
+
+    while (this.circuitLandmarksGroup.children.length > 0) {
+      const ch = this.circuitLandmarksGroup.children[0];
+      ch.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
+      });
+      this.circuitLandmarksGroup.remove(ch);
+    }
+
+    // 2. Clear cached setpieces & petal orbs so fresh stage props spawn cleanly
+    for (const [, g] of this.renderedSetpieces) {
+      g.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
+      });
+      this.setpieceGroup.remove(g);
+    }
+    this.renderedSetpieces.clear();
+    this.boulderMeshes.clear();
+    this.powerupMeshes.clear();
+    for (const entry of this.orbMeshes.values()) {
+      this.collectGroup.remove(entry.mesh);
+    }
+    this.orbMeshes.clear();
+    this.renderedPetalLines.clear();
+
+    const circuit = isCircuitMode();
+    this.isBuiltForCircuit = circuit;
+
+    for (const c of this.chunks) {
+      c.group.visible = !circuit;
+    }
+
+    if (circuit) {
+      const lapLen = getActiveLapLength();
+      const count = Math.max(20, Math.round(lapLen / CHUNK_LEN));
+      const exactLen = lapLen / count;
+      for (let i = 0; i < count; i++) {
+        const chunk = this.createEmptyChunk();
+        this.populateChunk(chunk, i, exactLen);
+        this.circuitChunks.push(chunk);
+        this.group.add(chunk.group);
+      }
+      // Build iconic Start/Finish Checkered Gantry Arch at s = 0 + 3 Checkpoint Gates!
+      this.circuitLandmarksGroup.add(this.buildGantryArch(0, true));
+      for (const frac of [0.25, 0.5, 0.75]) {
+        this.circuitLandmarksGroup.add(this.buildGantryArch(lapLen * frac, false));
+      }
+    } else {
+      this.activeMinChunk = -9999;
+      this.updateStreamingChunks(0);
+    }
+  }
+
+  private buildGantryArch(s: number, isStartFinish: boolean): THREE.Group {
+    const g = new THREE.Group();
+    sampleTrack(s, this.sSample);
+    g.position.copy(this.sSample.position);
+    // Align arch cleanly perpendicular to road tangent
+    const rotMat = new THREE.Matrix4().makeBasis(
+      this.sSample.right,
+      this.sSample.normal,
+      this.sSample.tangent.clone().negate()
+    );
+    g.quaternion.setFromRotationMatrix(rotMat);
+
+    const pillarMat = isStartFinish
+      ? createCelMaterial({ color: '#1e1b33' })
+      : createCelMaterial({ color: '#38bdf8' });
+    const h = isStartFinish ? 7.2 : 5.8;
+
+    for (const side of [-1, 1]) {
+      const pillar = new THREE.Mesh(
+        new THREE.BoxGeometry(0.55, h, 0.55),
+        pillarMat
+      );
+      pillar.position.set(side * (ROAD_HALF_WIDTH + 0.35), h * 0.5, 0);
+      pillar.castShadow = true;
+      addInkOutline(pillar, 0.03);
+      g.add(pillar);
+    }
+
+    if (isStartFinish) {
+      // Bold Checkered Start/Finish Overhead Banner + Painted Checkered Road Line!
+      const banner = new THREE.Mesh(
+        new THREE.BoxGeometry(ROAD_HALF_WIDTH * 2 + 1.2, 1.35, 0.45),
+        new THREE.MeshBasicMaterial({ color: '#ff5ca8' })
+      );
+      banner.position.set(0, h - 0.55, 0);
+      addInkOutline(banner, 0.035);
+      g.add(banner);
+
+      // Alternating crisp black/white checkered tiles across banner & road start line!
+      const tileW = (ROAD_HALF_WIDTH * 2) / 10;
+      const whiteMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+      const blackMat = new THREE.MeshBasicMaterial({ color: '#181426' });
+      for (let i = 0; i < 10; i++) {
+        const x = -ROAD_HALF_WIDTH + (i + 0.5) * tileW;
+        const stripe = new THREE.Mesh(
+          new THREE.BoxGeometry(tileW * 0.96, 0.04, 1.35),
+          i % 2 === 0 ? whiteMat : blackMat
+        );
+        stripe.position.set(x, 0.045, 0);
+        g.add(stripe);
+
+        const flagTile = new THREE.Mesh(
+          new THREE.BoxGeometry(tileW * 0.92, 0.42, 0.52),
+          i % 2 === 0 ? whiteMat : blackMat
+        );
+        flagTile.position.set(x, h - 1.35, 0);
+        g.add(flagTile);
+      }
+    } else {
+      // Sleek Cyan Neon Checkpoint Arch
+      const bar = new THREE.Mesh(
+        new THREE.BoxGeometry(ROAD_HALF_WIDTH * 2 + 0.9, 0.42, 0.35),
+        new THREE.MeshBasicMaterial({ color: '#38f2ff' })
+      );
+      bar.position.set(0, h - 0.2, 0);
+      addInkOutline(bar, 0.025);
+      g.add(bar);
+    }
+
+    return g;
+  }
+
   private updateStreamingChunks(riderS: number): void {
+    if (this.isBuiltForCircuit) return;
     const targetMinChunk = Math.floor(riderS / CHUNK_LEN) - 2;
     if (targetMinChunk === this.activeMinChunk) return;
     this.activeMinChunk = targetMinChunk;
@@ -861,11 +1014,18 @@ export class SakuraCoastWorld {
     smashedBoulderIds: Set<number>,
     collectedPowerupIds: Set<number>
   ): void {
-    // 1. V3.0 Micro-Setpieces (Ramps, 50-50 Grind Rails, Banked Walls, Turbo Pads, Hazards, Powerups)
-    const curSeg = Math.floor((riderS - 26) / SETPIECE_INTERVAL_M);
+    const circuit = isCircuitMode();
+    const sWrapped = wrapTrackS(riderS);
+    // 1. V3.0/V4.0 Micro-Setpieces (In Circuit mode, render ALL setpieces on the closed loop at once!)
     const wantedSegs = new Set<number>();
-    for (let seg = Math.max(0, curSeg - 1); seg <= curSeg + 4; seg++) {
-      wantedSegs.add(seg);
+    if (circuit) {
+      const maxSeg = Math.floor((getActiveLapLength() - 62) / SETPIECE_INTERVAL_M);
+      for (let seg = 0; seg <= maxSeg; seg++) wantedSegs.add(seg);
+    } else {
+      const curSeg = Math.floor((sWrapped - 26) / SETPIECE_INTERVAL_M);
+      for (let seg = Math.max(0, curSeg - 1); seg <= curSeg + 4; seg++) wantedSegs.add(seg);
+    }
+    for (const seg of wantedSegs) {
       if (!this.renderedSetpieces.has(seg)) {
         const sp = getSetpieceForSegment(seg);
         if (sp) {
@@ -920,11 +1080,9 @@ export class SakuraCoastWorld {
       }
     }
 
-    // Hide smashed boulders immediately
+    // Sync smashed boulder visibility (restores automatically on new lap when set clears!)
     for (const [bId, mesh] of this.boulderMeshes) {
-      if (smashedBoulderIds.has(bId) && mesh.visible) {
-        mesh.visible = false;
-      }
+      mesh.visible = !smashedBoulderIds.has(bId);
     }
 
     // Animate spinning powerup orbs & hide collected ones
@@ -939,10 +1097,15 @@ export class SakuraCoastWorld {
     }
 
     // 2. Glowing S-Curve Sakura Petal Collection Lines
-    const curLine = Math.floor((riderS - 35) / PETAL_LINE_INTERVAL_M);
     const wantedLines = new Set<number>();
-    for (let li = Math.max(0, curLine); li <= curLine + 2; li++) {
-      wantedLines.add(li);
+    if (circuit) {
+      const maxLine = Math.floor((getActiveLapLength() - 78) / PETAL_LINE_INTERVAL_M);
+      for (let li = 0; li <= maxLine; li++) wantedLines.add(li);
+    } else {
+      const curLine = Math.floor((sWrapped - 35) / PETAL_LINE_INTERVAL_M);
+      for (let li = Math.max(0, curLine); li <= curLine + 2; li++) wantedLines.add(li);
+    }
+    for (const li of wantedLines) {
       if (!this.renderedPetalLines.has(li)) {
         this.renderedPetalLines.add(li);
         for (const orb of getPetalLineForSegment(li)) {
@@ -1614,16 +1777,22 @@ export class SakuraCoastWorld {
     }
     this.debrisMesh.instanceMatrix.needsUpdate = true;
 
-    // 3. Keep sky dome, ocean plane & distant Enoshima silhouette tracking smoothly with rider
+    // 3. Sky Dome, Sparkling Ocean & Central Bay Island (fixed scenic bay in Circuit mode!)
     this.skyMat.uniforms.uTime.value = this.time;
     this.skyMesh.position.copy(camPos);
 
     this.oceanMat.uniforms.uTime.value = this.time;
     this.oceanMat.uniforms.uCamPos.value.copy(camPos);
-    this.oceanMesh.position.set(riderPos.x + 220, riderPos.y - 14.5, riderPos.z - 140);
-    this.distantScenery.position.set(riderPos.x, riderPos.y, riderPos.z);
+    if (this.isBuiltForCircuit) {
+      this.oceanMesh.position.set(0, -4.5, 0);
+      // Place Enoshima Lighthouse Island right in the shimmering center of the 360deg bay!
+      this.distantScenery.position.set(-180, -3.5, 220);
+    } else {
+      this.oceanMesh.position.set(riderPos.x + 220, riderPos.y - 14.5, riderPos.z - 140);
+      this.distantScenery.position.set(riderPos.x, riderPos.y, riderPos.z);
+    }
 
-    // 4. Animate 720 Weather Particles (Petals / Beach Motes / Canyon Embers / Snow Flurries!)
+    // 4. Animate 720 Weather Particles (omnidirectional surround volume so 360deg loops always have rich weather!)
     const isSnow = biome.primaryId === 'snow';
     const fallMult = isSnow ? 2.1 : 1.0;
     for (let i = 0; i < this.petalCount; i++) {
@@ -1642,12 +1811,23 @@ export class SakuraCoastWorld {
         const dz = p.pos.z - riderPos.z;
         const dy = p.pos.y - riderPos.y;
         const dx = p.pos.x - riderPos.x;
-        if (dz > 14 || dz < -96 || dy < -4 || Math.abs(dx) > 26) {
-          p.pos.set(
-            riderPos.x - 12 + Math.random() * 24,
-            riderPos.y + 1.5 + Math.random() * 11.5,
-            riderPos.z + 4 - Math.random() * 92
-          );
+        const outOfBounds = this.isBuiltForCircuit
+          ? Math.abs(dx) > 46 || Math.abs(dz) > 46 || dy < -6 || dy > 18
+          : dz > 14 || dz < -96 || dy < -4 || Math.abs(dx) > 26;
+        if (outOfBounds) {
+          if (this.isBuiltForCircuit) {
+            p.pos.set(
+              riderPos.x + (Math.random() - 0.5) * 84,
+              riderPos.y + 1.5 + Math.random() * 14,
+              riderPos.z + (Math.random() - 0.5) * 84
+            );
+          } else {
+            p.pos.set(
+              riderPos.x - 12 + Math.random() * 24,
+              riderPos.y + 1.5 + Math.random() * 11.5,
+              riderPos.z + 4 - Math.random() * 92
+            );
+          }
           p.scale = (isSnow ? 0.95 : 0.7) + Math.random() * 0.85;
         }
       }
